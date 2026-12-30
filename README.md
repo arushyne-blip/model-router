@@ -1,0 +1,237 @@
+# model-router（C++骨格）
+
+モデル名によってバックエンド（Project Maya / llama.cpp）を切り替える、
+OpenAI互換API向けのモデルルーターです。切り替えとあわせて、
+Addressable Recall Compaction（ARC）とcompactionを、バックエンドに
+よらない共通層としてルーター側で通す形を目指しています。
+
+本実装はAddressable Recall Compactionを参考にしたつもりだが、
+動作を保証するものではない。互換性も保証しません。
+
+## 状態
+
+準備中の骨格です。核のロジックはC++17・標準ライブラリのみで
+実装し、テストで検証しています。
+
+- 切り替え調停（呼ばれた方を優先、生成中は止めない）
+- メモリ予算による入場制限（足りなければOOMさせず理由付き503）
+- Addressable Recall Compaction（ARC）の保存・引用・検索・呼び戻し
+- compactionと、最終ペイロード全体を見る送信前ガード
+- 秘密らしき内容の保存拒否
+- 認証（APIキー、任意・標準は無効）
+- 設定ファイルの読み込み
+
+HTTPサーバー、バックエンドプロセスの起動・停止、SQLite保存は
+差し替え口（インターフェース）だけを用意した段階です。対象機で
+実際の起動コマンドを確認してから実装します。
+
+仕様案は [docs/SPEC.md](docs/SPEC.md)、コーディングスタイルは
+[docs/CODING-STYLE.md](docs/CODING-STYLE.md)、設定例は
+[config/router.example.ini](config/router.example.ini)（汎用）、
+[config/jetson.example.ini](config/jetson.example.ini)（Jetson用）、
+[config/intel-b580.example.ini](config/intel-b580.example.ini)
+（Intel B580用、Maya設定入り）を見てください。
+設定例のコマンドはプレースホルダで、実コマンド・実パス・鍵は
+入れていません。
+
+## 仕様の芯
+
+### モデル名で切り替え
+
+入口はOpenAI互換の `/v1/chat/completions` を想定し、リクエストの
+モデル名でMaya側とllama.cpp側へ振り分けます。ルーター自体は
+推論せず、起動・停止・健康確認・転送だけを担います。
+
+切り替えの考え方は、Jetsonで動いているルーターと同じです。
+
+- 最後に呼ばれた方を優先する
+- 生成中の競合は確定仕様として、生成中のモデルは中断しない。
+  競合したら待機させず理由付き503（retry_after目安付き）を返し、
+  切り替え要求はpendingに記録して生成終了後に自動で切り替える
+- 退避後もメモリ予算が足りなければ、OOMさせず理由付き503で戻す
+- 同時に載せてよい組み合わせは設定で明示する（既定は1つだけ）
+
+### メモリ予算と固定確保
+
+固定確保の狙いはピークを小さくすることではなく、起動時に確定
+させて「数時間後のOOM」を「起動直後の明示エラー」に変えることです。
+
+- モデルごとに、文脈満杯時の実測ピーク（VRAMとRAMを分けて）を
+  設定に持ち、入場制限は較正済みの実測値で判定します。
+  紙の計算は実測を過小評価した前例があるため、未較正のモデルは
+  警告を出します。
+- 起動直後のウォームアップでKVキャッシュと計算バッファを
+  実体化させ、足りなければその場で503にします。
+- llama.cpp側は文脈長、KV量子化、並列数、バッチサイズで
+  予算を固定します。
+
+### Addressable Recall Compaction（ARC）/ compaction共通層
+
+長いツール出力や履歴を外部に保管し、会話の中には短い引用だけを
+残して、必要な時に番号や検索で呼び戻す形です。バックエンドが
+Mayaでもllama.cppでも、ルーター層で共通に通します。
+
+- 引用は短くし、呼び戻し方法の説明は冒頭に1回だけ書く。
+  引用より短い結果はそのまま残し、置換が短くならない場合は
+  置換しない
+- 小さいメッセージが多数ある場合は、束ねて1件の引用にする
+- ツール定義やtool_callsまで含めた最終ペイロード全体を送信境界で
+  数え、物理予算を超えるものは送信前に明示エラーで止める
+- grep行・チャンク・範囲の呼び戻しとハッシュ検証。
+  上限を超える全文呼び戻しは拒否して、grepや範囲を案内する
+- 秘密らしき内容（秘密鍵、api_key= など）は保存を拒否する
+- 推定128Kトークン超で全面compactionを行い、物理予算
+  （既定40,960トークン）へ圧縮する
+- 監査ログには本文・クエリ・秘密を残さない
+
+保存先はSQLite（1ファイル）を想定しています。骨格では保存層を
+インターフェースにし、まずメモリ実装で核を検証しています。
+
+### 画像解析のオミット
+
+設定で `vision = false` を既定にし、画像解析用の部品を渡さない
+ことで、メモリとロード時間を減らします。画像を含むリクエストが
+来たら、黙って落とさず明示エラーにするか、画像部分だけ外して
+本文で続けるかを設定で選べる形にします。必要なモデルだけ
+`vision = true` で個別に有効化できます。
+
+### 認証（任意・標準は無効）
+
+認証は一応付けられる形にしますが、標準は無効です
+（`[auth] enabled = false`）。有効化する場合は
+`enabled = true` とし、鍵は `api_key_env` で指定した環境変数
+（既定 `MODEL_ROUTER_API_KEY`）から読みます。鍵そのものは
+設定ファイルに書きません。有効時に鍵が未設定なら、通さず
+拒否します。無効のまま使う場合は、LAN内・個人利用の範囲に
+留めてください。
+
+## 設定
+
+INI風の単純な形式で、外部ライブラリは不要です。モデルごとに
+id、backend（maya / llama / external）、command、port、
+health_path、ctx、arc_budget、arc_threshold、peak_vram_gb、
+peak_ram_gb、vision、warmup_tokens、coexist（同居可モデル）を
+書きます。認証は `[auth]` に `enabled`（標準 `false`）と
+`api_key_env` を書きます。例は [config/router.example.ini](config/router.example.ini)、
+[config/jetson.example.ini](config/jetson.example.ini)、
+[config/intel-b580.example.ini](config/intel-b580.example.ini)
+です。ピーク値は実測で較正してください。
+
+Jetson用は統合メモリ32GBに一本化し、大きなLLM（Qwen / Muse）は
+Forgeと同居せず、小さいモデル（gemma等）はForgeと同居する形です。
+Intel B580用は、Mayaを `START-MAYA.bat --backend intel
+--host 127.0.0.1 --port 8080` で起動し、初回セットアップで
+`--context 65536 --no-vision` を保存する形を記載しています。
+Mayaの健康確認パスと停止方法は未確認のため、設定例に明記しています。
+
+## ビルド
+
+C++17、標準ライブラリのみです。SYCLは使っていないため、
+Intelコンパイラでも通常のC++17ホストコンパイラとして使います
+（`-fsycl` は不要です）。
+
+### Windows: Visual Studio 2019
+
+前提は、Visual Studio 2019に「C++によるデスクトップ開発」
+ワークロードが入っていることです。リポジトリ直下で:
+
+```
+scripts\build-vs2019.bat
+```
+
+手で打つ場合:
+
+```
+cmake -S . -B build-vs2019 -G "Visual Studio 16 2019" -A x64 -T v142
+cmake --build build-vs2019 --config Release
+ctest --test-dir build-vs2019 -C Release --output-on-failure
+```
+
+成果物は `build-vs2019\Release\model-router.exe` です。
+詳しくは [docs/BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md) を
+見てください。
+
+### Windows: Intelコンパイラ（oneAPI DPC++/C++、icx-cl）
+
+「Intel oneAPI command prompt for Intel 64 for Visual Studio」を
+開いて（icx-clがPATHに入った状態で）:
+
+```
+scripts\build-intel.bat
+```
+
+手で打つ場合（NinjaがPATHにあること。CMake 3.21以降が必要）:
+
+```
+cmake -S . -B build-intel -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icx-cl
+cmake --build build-intel
+ctest --test-dir build-intel --output-on-failure
+```
+
+CMakeプリセット `vs2019-x64` と `intel-ninja` もあります
+（CMake 3.21以降）。
+
+なお、実物のVisual Studio 2019とIntelコンパイラでのビルドは
+まだ未確認です。対象機で最初に試すときは、どちらか1つだけを
+試してください。
+
+### Linux: GCC / Clang
+
+前提は、C++17対応コンパイラ（GCC 8以降、またはClang 7以降）、
+CMake 3.16以降、NinjaまたはGNU Makeです。リポジトリ直下で:
+
+```
+scripts/build-linux.sh          # GCC。NinjaがあればNinja、無ければMake
+scripts/build-linux.sh clang    # ほか gcc / ninja / ninja-clang
+```
+
+手で打つ場合:
+
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+CMakeプリセット `linux-gcc`、`linux-gcc-debug`、`linux-clang`、
+`linux-ninja`、`linux-ninja-clang` もあります（CMake 3.21以降）。
+詳しくは [docs/BUILD-LINUX.md](docs/BUILD-LINUX.md) を見てください。
+
+### 動作確認
+
+```
+./build/model-router config/router.example.ini
+```
+
+設定例のルーティング表が表示されれば起動確認は終わりです
+（HTTPサーバーとバックエンド起動は骨格の範囲外です）。
+
+## 未決事項
+
+- Mayaの正確な起動・停止コマンドと健康確認の方法（実機で確認）
+- 同居を許す組み合わせ（案: まずなし）
+- SQLiteの入手方法とFTS5 trigram検索の可否（Windows）
+- リポジトリ名、著作権表記
+- 状態画面（どれが動いているか見られる表示）を付けるか
+
+## 制限事項
+
+個人利用を想定しているため、次は試していません。
+
+- 複数人での同時利用、外部公開（インターネット越し）の運用
+- 認証を有効化した場合の、外部公開に耐えるかどうかの検証
+  （認証は一応付けられる形で、標準は無効です）
+- 実物のVisual Studio 2019とIntelコンパイラでのビルド
+- Mayaの健康確認パスと停止方法（実機確認が要ります）
+
+個人利用・LAN内の範囲で使う前提です。その範囲を超える場合は、
+認証の有効化だけでなく、公開方法そのものを別途検証してください。
+
+## ライセンス
+
+ライセンス案はMITです。正式なライセンス文と著作権表記は、
+公開の判断とあわせて確定します。
+
+まだ公開していません。公開する場合は、本人の確認後に、
+コード・設定例・README・ライセンスのみを上げる形にします。
+鍵、個人情報、モデルファイルは含めません。

@@ -1,0 +1,6 @@
+build/
+build-*/
+*.ini
+!config/router.example.ini
+*.db
+*.log
