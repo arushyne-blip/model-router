@@ -5,8 +5,8 @@ OpenAI互換API向けのモデルルーターです。切り替えとあわせ�
 Addressable Recall Compaction（ARC）とcompactionを、バックエンドに
 よらない共通層としてルーター側で通す形を目指しています。
 
-本実装はAddressable Recall Compactionを参考にしたつもりだが、
-動作を保証するものではない。互換性も保証しません。
+本実装はAddressable Recall Compactionを参考にしていますが、
+動作を保証するものではありません。互換性も保証しません。
 
 ## 状態
 

@@ -11,7 +11,7 @@ namespace router
 
 // Addressable Recall Compaction (ARC) core, formal-v1 lessons applied.
 // Intended to refer to Addressable Recall Compaction; operation is
-// not guaranteed.（参考にしたつもりだが、動作を保証するものではない。）
+// not guaranteed.（参考にしていますが、動作を保証するものではありません。）
 // occurrence IDs (no content dedup), source_key idempotency with
 // collision detection, short citations, grep/chunk/range recall,
 // secret rejection. Storage is an interface; SQLite comes later.

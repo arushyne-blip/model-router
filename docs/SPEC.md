@@ -14,8 +14,8 @@ Jetsonとの違い: Jetsonは統合メモリ32GBでForgeと大きなLLMの譲り
 主だった。B580はVRAMが小さく、MayaがRAM/SSDへ逃がす分業をする。
 共通するのは「呼ばれた方を優先し、生成中は止めない」切り替えと、
 Addressable Recall Compaction（ARC）/compactionによる文脈の外部化である。
-本実装はAddressable Recall Compactionを参考にしたつもりだが、
-動作を保証するものではない。
+本実装はAddressable Recall Compactionを参考にしていますが、
+動作を保証するものではありません。
 
 ## 2. 全体像
 
@@ -87,8 +87,8 @@ Jetson現行: 呼ばれた方を優先（priority = 最後に呼ばれた側）�
 
 ## 5. Addressable Recall Compaction（ARC）/ compaction共通層（改良版）
 
-Addressable Recall Compaction formal-v1を参考にしたつもりだが、
-動作を保証するものではない。その良い所を取り込み、私たちの強みを残す。
+Addressable Recall Compaction formal-v1を参考にしていますが、
+動作を保証するものではありません。その良い所を取り込み、私たちの強みを残します。
 バックエンド（Maya/llama.cpp）によらずルーター層で共通に通す。
 
 取り込むもの:
