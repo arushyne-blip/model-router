@@ -87,6 +87,19 @@ Mayaでもllama.cppでも、ルーター層で共通に通します。
 保存先はSQLite（1ファイル）を想定しています。骨格では保存層を
 インターフェースにし、まずメモリ実装で核を検証しています。
 
+SQLiteソースは `third_party/sqlite3/` に置きます。公式配布の
+amalgamation（`sqlite3.c` と `sqlite3.h`）が両方あれば、CMakeが
+自動で一緒にビルドし、FTS5を有効にします。無ければSQLiteなしで
+ビルドされ、検索は走査へ自動退避します。ソース自体は
+リポジトリに含めていません。詳しくは
+[third_party/sqlite3/README.md](third_party/sqlite3/README.md) を
+見てください。
+
+FTS5 trigramは、SQLiteの全文検索で本文を3文字ずつ重ねて
+索引化する方式です。日本語のように単語の区切りが無い文章でも、
+3文字以上の検索語で部分一致を高速に引けます。3文字未満は
+引けないため走査へ退避し、候補は最後に本文で正確に照合します。
+
 ### 画像解析のオミット
 
 設定で `vision = false` を既定にし、画像解析用の部品を渡さない
@@ -126,6 +139,9 @@ Mayaの健康確認パスと停止方法は未確認のため、設定例に明�
 
 ## ビルド
 
+生成系は環境依存を避けるため、WindowsはVisual Studio 2019、
+IntelコンパイラはNMake、LinuxはGNU Makeに絞っています。
+
 C++17、標準ライブラリのみです。SYCLは使っていないため、
 Intelコンパイラでも通常のC++17ホストコンパイラとして使います
 （`-fsycl` は不要です）。
@@ -160,15 +176,15 @@ ctest --test-dir build-vs2019 -C Release --output-on-failure
 scripts\build-intel.bat
 ```
 
-手で打つ場合（NinjaがPATHにあること。CMake 3.21以降が必要）:
+手で打つ場合（NMake）:
 
 ```
-cmake -S . -B build-intel -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icx-cl
+cmake -S . -B build-intel -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icx-cl
 cmake --build build-intel
 ctest --test-dir build-intel --output-on-failure
 ```
 
-CMakeプリセット `vs2019-x64` と `intel-ninja` もあります
+CMakeプリセット `vs2019-x64` と `intel-nmake` もあります
 （CMake 3.21以降）。
 
 なお、実物のVisual Studio 2019とIntelコンパイラでのビルドは
@@ -177,12 +193,12 @@ CMakeプリセット `vs2019-x64` と `intel-ninja` もあります
 
 ### Linux: GCC / Clang
 
-前提は、C++17対応コンパイラ（GCC 8以降、またはClang 7以降）、
-CMake 3.16以降、NinjaまたはGNU Makeです。リポジトリ直下で:
+前提は、C++17対応コンパイラ（GCC 8以降、またはClang 7以降）と
+CMake 3.16以降、GNU Makeです。リポジトリ直下で:
 
 ```
-scripts/build-linux.sh          # GCC。NinjaがあればNinja、無ければMake
-scripts/build-linux.sh clang    # ほか gcc / ninja / ninja-clang
+scripts/build-linux.sh          # GCC + Make
+scripts/build-linux.sh clang    # Clang + Make
 ```
 
 手で打つ場合:
@@ -193,8 +209,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-CMakeプリセット `linux-gcc`、`linux-gcc-debug`、`linux-clang`、
-`linux-ninja`、`linux-ninja-clang` もあります（CMake 3.21以降）。
+CMakeプリセット `linux-gcc`、`linux-gcc-debug`、`linux-clang` もあります（CMake 3.21以降）。
 詳しくは [docs/BUILD-LINUX.md](docs/BUILD-LINUX.md) を見てください。
 
 ### 動作確認
@@ -208,11 +223,14 @@ CMakeプリセット `linux-gcc`、`linux-gcc-debug`、`linux-clang`、
 
 ## 未決事項
 
-- Mayaの正確な起動・停止コマンドと健康確認の方法（実機で確認）
-- 同居を許す組み合わせ（案: まずなし）
-- SQLiteの入手方法とFTS5 trigram検索の可否（Windows）
-- リポジトリ名、著作権表記
+- Mayaの健康確認の方法と、プロセス終了での停止可否（実機で確認。
+  起動コマンド自体は設定例に記載済みです）
 - 状態画面（どれが動いているか見られる表示）を付けるか
+
+解決済み: 生成中の競合（503＋pending）、認証（任意・標準無効）、
+同居（既定は1つだけ、設定で明示した組み合わせのみ）、
+SQLite（`third_party/sqlite3/` にソースがあればビルド）、
+リポジトリ名（model-router）、ライセンス（MIT）。
 
 ## 制限事項
 
@@ -229,9 +247,9 @@ CMakeプリセット `linux-gcc`、`linux-gcc-debug`、`linux-clang`、
 
 ## ライセンス
 
-ライセンス案はMITです。正式なライセンス文と著作権表記は、
-公開の判断とあわせて確定します。
+MITライセンスです。著作権表記は `t.mizukami` です。
+詳しくは [LICENSE](LICENSE) を見てください。
 
-まだ公開していません。公開する場合は、本人の確認後に、
+現在は非公開（private）です。公開する場合は、本人の確認後に、
 コード・設定例・README・ライセンスのみを上げる形にします。
 鍵、個人情報、モデルファイルは含めません。

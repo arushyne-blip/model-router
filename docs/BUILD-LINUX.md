@@ -1,21 +1,22 @@
-# Linuxビルド手順（GCC / Clang、Ninja / Make）
+# Linuxビルド手順（GCC / Clang、Make）
 
 2026-12-31 準備版。対象はC++骨格（標準ライブラリのみ、C++17）。
 外部ライブラリへの依存はないので、コンパイラとCMakeと
-NinjaまたはMakeがあればビルドできます。Jetson（aarch64）でも
+GNU Makeでビルドできます。生成系は環境依存を避けるためMakeに絞っています。Jetson（aarch64）でも
 同じ手順です。
 
 ## 前提
 
+
 - C++17対応コンパイラ: GCC 8以降、またはClang 7以降
   （libc++を使う場合はClang 9以降が目安）
 - CMake 3.16以降（プリセットを使う場合は3.21以降）
-- Ninja、またはGNU Makeのどちらか
+- GNU Make
 
 Debian / Ubuntu:
 
 ```
-sudo apt install build-essential cmake ninja-build
+sudo apt install build-essential cmake
 # Clangも使う場合
 sudo apt install clang
 ```
@@ -23,13 +24,13 @@ sudo apt install clang
 Fedora:
 
 ```
-sudo dnf install gcc-c++ cmake ninja-build clang
+sudo dnf install gcc-c++ cmake make clang
 ```
 
 Arch Linux:
 
 ```
-sudo pacman -S base-devel cmake ninja clang
+sudo pacman -S base-devel cmake clang
 ```
 
 ## いちばん簡単な形
@@ -40,18 +41,15 @@ sudo pacman -S base-devel cmake ninja clang
 scripts/build-linux.sh
 ```
 
-GCCで、NinjaがあればNinja、無ければMakeを使って
+GCCとMakeを使って
 生成→ビルド→ctestまで一括で実行します。
-成果物は `build-linux-ninja/model-router` または
-`build-linux-gcc/model-router` です。
+成果物は `build-linux-gcc/model-router` です。
 
 組み合わせを指定する場合:
 
 ```
 scripts/build-linux.sh gcc          # GCC + Make
 scripts/build-linux.sh clang        # Clang + Make
-scripts/build-linux.sh ninja        # GCC + Ninja
-scripts/build-linux.sh ninja-clang  # Clang + Ninja
 scripts/build-linux.sh gcc Debug    # デバッグビルド
 ```
 
@@ -78,8 +76,6 @@ ctest --preset linux-gcc
 | `linux-gcc` | g++ | Make | Release | `build-linux-gcc/` |
 | `linux-gcc-debug` | g++ | Make | Debug | `build-linux-gcc-debug/` |
 | `linux-clang` | clang++ | Make | Release | `build-linux-clang/` |
-| `linux-ninja` | g++ | Ninja | Release | `build-linux-ninja/` |
-| `linux-ninja-clang` | clang++ | Ninja | Release | `build-linux-ninja-clang/` |
 
 ## 手で打つ場合
 
@@ -94,7 +90,7 @@ Clangでビルドする場合は生成時にコンパイラを指定します
 GCCとClangは別のディレクトリに分けてください）:
 
 ```
-cmake -S . -B build-clang -G Ninja \
+cmake -S . -B build-clang -G "Unix Makefiles" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++
 cmake --build build-clang --parallel
 ctest --test-dir build-clang --output-on-failure
@@ -105,7 +101,7 @@ Intel oneAPIのicpx（Linux版）でも通常のC++17コンパイラとして
 
 ```
 source /opt/intel/oneapi/setvars.sh
-cmake -S . -B build-icpx -G Ninja \
+cmake -S . -B build-icpx -G "Unix Makefiles" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icpx
 cmake --build build-icpx --parallel
 ```
@@ -124,8 +120,7 @@ cmake --build build-icpx --parallel
 - `clang++ not found` で、版付きの `clang++-23` 等しか無い:
   `CXX=clang++-23 scripts/build-linux.sh clang` の形で指定するか、
   clangパッケージ（版なしの名前を提供する方）を入れてください。
-- `ninja not found`: ninja-buildを入れるか、`scripts/build-linux.sh gcc`
-  でMakeの形を使ってください。
+- `make not found`: GNU Makeを入れてください。
 - コンパイラを変えたいのにCMakeが文句を言う: 生成済みディレクトリの
   コンパイラは変えられません。別のビルドディレクトリを使ってください
   （スクリプトとプリセットは組み合わせごとに分けています）。

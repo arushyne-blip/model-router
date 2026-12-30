@@ -11,6 +11,8 @@ B580機で最初に試すときは、下のどちらか1つだけを試してく
 
 ## 共通の前提
 
+- 生成系は環境依存を避けるため、VS2019生成系とNMakeに絞ります。
+
 - CMake: MSVCビルドはVS2019同梱のCMakeで足ります。
   Intelコンパイラ（icx）を使う場合はCMake 3.21以降が必要です
   （Intelの案内ではVS2019利用者は3.21.5か3.22.2が推奨）。
@@ -60,10 +62,10 @@ Visual Studio」を開いて（icx-clがPATHに入った状態で）:
 scripts\build-intel.bat
 ```
 
-手で打つ場合（同じコマンドプロンプトで、NinjaがPATHにあること）:
+手で打つ場合（NMake）:
 
 ```
-cmake -S . -B build-intel -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icx-cl
+cmake -S . -B build-intel -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icx-cl
 cmake --build build-intel
 ctest --test-dir build-intel --output-on-failure
 ```
@@ -71,7 +73,7 @@ ctest --test-dir build-intel --output-on-failure
 プリセット版（CMake 3.21以降）:
 
 ```
-cmake --preset intel-ninja
+cmake --preset intel-nmake
 cmake --build --preset intel-release
 ctest --preset intel-release
 ```
@@ -94,7 +96,7 @@ cmake -S . -B build-vs2019-intel -G "Visual Studio 16 2019" -A x64 -T "Intel C++
 cmake --build build-vs2019-intel --config Release
 ```
 
-名前が合わない場合は、上のNinja＋icx-clの形が版に依存せず確実です。
+名前が合わない場合は、上のicx-cl＋NMakeの形が版に依存せず確実です。
 
 ## 動作確認
 

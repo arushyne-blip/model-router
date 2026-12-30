@@ -6,7 +6,7 @@ if(POLICY CMP0091)
   cmake_policy(SET CMP0091 NEW)
 endif()
 
-project(model-router CXX)
+project(model-router C CXX)
 
 # C++17 only, no compiler extensions: builds with MSVC v142
 # (Visual Studio 2019), Intel oneAPI DPC++/C++ (icx-cl / icpx),
@@ -50,6 +50,36 @@ target_include_directories(router-core PUBLIC include)
 # Threads are std::thread when introduced; link the platform support
 # library through CMake instead of using platform thread APIs.
 target_link_libraries(router-core PUBLIC Threads::Threads)
+
+# Optional SQLite: if the amalgamation sources are placed in
+# third_party/sqlite3/ (sqlite3.c + sqlite3.h), build them together
+# with FTS5 enabled. Without them, build without SQLite and search
+# falls back to scanning. The sources themselves are not committed.
+set(MODEL_ROUTER_SQLITE3_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite3")
+if(EXISTS "${MODEL_ROUTER_SQLITE3_DIR}/sqlite3.c"
+   AND EXISTS "${MODEL_ROUTER_SQLITE3_DIR}/sqlite3.h")
+  add_library(model-router-sqlite3 STATIC
+    "${MODEL_ROUTER_SQLITE3_DIR}/sqlite3.c")
+  target_include_directories(model-router-sqlite3
+    PUBLIC "${MODEL_ROUTER_SQLITE3_DIR}")
+  target_compile_definitions(model-router-sqlite3 PUBLIC
+    MODEL_ROUTER_HAVE_SQLITE3=1
+    SQLITE_ENABLE_FTS5
+    SQLITE_THREADSAFE=1)
+  if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+    target_compile_options(model-router-sqlite3 PRIVATE /W0)
+  else()
+    target_compile_options(model-router-sqlite3 PRIVATE -w)
+  endif()
+  if(NOT WIN32)
+    target_link_libraries(model-router-sqlite3 PUBLIC ${CMAKE_DL_LIBS} m)
+  endif()
+  target_link_libraries(router-core PUBLIC model-router-sqlite3)
+  message(STATUS "SQLite: building third_party/sqlite3/sqlite3.c (FTS5 on)")
+else()
+  message(STATUS "SQLite: sources not found in third_party/sqlite3/, "
+                 "building without SQLite (scan fallback)")
+endif()
 
 add_executable(model-router src/main.cpp)
 target_link_libraries(model-router PRIVATE router-core)

@@ -2,5 +2,9 @@ build/
 build-*/
 *.ini
 !config/router.example.ini
+!config/jetson.example.ini
+!config/intel-b580.example.ini
 *.db
 *.log
+third_party/sqlite3/sqlite3.c
+third_party/sqlite3/sqlite3.h

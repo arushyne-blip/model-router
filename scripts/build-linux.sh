@@ -1,14 +1,12 @@
 #!/bin/sh
-# Build on Linux with GCC or Clang, via Ninja or Unix Makefiles.
+# Build on Linux with GCC or Clang, via Unix Makefiles.
 #
 # Usage:
-#   scripts/build-linux.sh [gcc|clang|ninja|ninja-clang|make] [Release|Debug]
+#   scripts/build-linux.sh [gcc|clang|make] [Release|Debug]
 #
-#   (no args)    GCC; Ninja if available, otherwise Unix Makefiles
+#   (no args)    GCC + Unix Makefiles
 #   gcc          GCC + Unix Makefiles
 #   clang        Clang + Unix Makefiles
-#   ninja        GCC + Ninja
-#   ninja-clang  Clang + Ninja
 #   make         default compiler (CXX if set) + Unix Makefiles
 #
 # CXX overrides the compiler executable, e.g. CXX=clang++-23
@@ -17,7 +15,7 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-variant="${1:-auto}"
+variant="${1:-gcc}"
 build_type="${2:-Release}"
 
 case "$build_type" in
@@ -29,35 +27,19 @@ case "$build_type" in
 esac
 
 compiler=""
-generator=""
 case "$variant" in
-  auto)
-    compiler="g++"
-    if command -v ninja >/dev/null 2>&1; then
-      generator="Ninja"
-      build_dir="build-linux-ninja"
-    else
-      generator="Unix Makefiles"
-      build_dir="build-linux-gcc"
-    fi
-    ;;
   gcc)
-    compiler="g++"; generator="Unix Makefiles"; build_dir="build-linux-gcc" ;;
+    compiler="g++"; build_dir="build-linux-gcc" ;;
   clang)
-    compiler="clang++"; generator="Unix Makefiles"; build_dir="build-linux-clang" ;;
-  ninja)
-    compiler="g++"; generator="Ninja"; build_dir="build-linux-ninja" ;;
-  ninja-clang)
-    compiler="clang++"; generator="Ninja"; build_dir="build-linux-ninja-clang" ;;
+    compiler="clang++"; build_dir="build-linux-clang" ;;
   make)
-    compiler="${CXX:-c++}"; generator="Unix Makefiles"; build_dir="build-linux-make" ;;
+    compiler="${CXX:-c++}"; build_dir="build-linux-make" ;;
   *)
-    echo "usage: $0 [gcc|clang|ninja|ninja-clang|make] [Release|Debug]" >&2
+    echo "usage: $0 [gcc|clang|make] [Release|Debug]" >&2
     exit 2
     ;;
 esac
 
-# CXX wins over the variant default (except for "make", handled above).
 if [ -n "${CXX:-}" ] && [ "$variant" != "make" ]; then
   compiler="$CXX"
 fi
@@ -76,23 +58,16 @@ command -v "$compiler" >/dev/null 2>&1 || {
   echo "       e.g. CXX=clang++-23 $0 clang" >&2
   exit 1
 }
-if [ "$generator" = "Ninja" ]; then
-  command -v ninja >/dev/null 2>&1 || {
-    echo "error: ninja not found. Install ninja-build, or use: $0 gcc" >&2
-    exit 1
-  }
-else
-  command -v make >/dev/null 2>&1 || {
-    echo "error: make not found. Install make, or use: $0 ninja" >&2
-    exit 1
-  }
-fi
+command -v make >/dev/null 2>&1 || {
+  echo "error: make not found. Install GNU Make." >&2
+  exit 1
+}
 
 echo "compiler:  $compiler ($("$compiler" --version | head -n 1))"
-echo "generator: $generator"
+echo "generator: Unix Makefiles"
 echo "build:     $build_type -> $build_dir/"
 
-cmake -S . -B "$build_dir" -G "$generator" \
+cmake -S . -B "$build_dir" -G "Unix Makefiles" \
   -DCMAKE_BUILD_TYPE="$build_type" \
   -DCMAKE_CXX_COMPILER="$compiler"
 cmake --build "$build_dir" --parallel
