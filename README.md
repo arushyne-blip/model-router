@@ -315,6 +315,5 @@ CMakeプリセット `linux-gcc`、`linux-gcc-debug`、`linux-clang` もあり�
 MITライセンスです。著作権表記は `t.mizukami` です。
 詳しくは [LICENSE](LICENSE) を見てください。
 
-現在は非公開（private）です。公開する場合は、本人の確認後に、
-コード・設定例・README・ライセンスのみを上げる形にします。
+コード・設定例・README・ライセンスのみを上げています。
 鍵、個人情報、モデルファイルは含めません。
