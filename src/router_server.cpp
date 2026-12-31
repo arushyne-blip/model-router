@@ -504,6 +504,12 @@ RouterResponse RouterCore::handleChat(
     options.budget_tokens = spec.arc_budget > 0
                                 ? spec.arc_budget
                                 : 40960;
+    // arc_budget is the compaction target, not the refusal
+    // line. Fixed overhead (tools + system prompt) can exceed
+    // it alone; refuse only past the physical ctx, keeping a
+    // small generation allowance, and clamp max_tokens below.
+    options.hard_limit_tokens =
+        spec.ctx > 1024 ? spec.ctx - 1024 : options.budget_tokens;
     options.threshold_tokens = spec.arc_threshold > 0
                                    ? spec.arc_threshold
                                    : 131072;
@@ -530,8 +536,24 @@ RouterResponse RouterCore::handleChat(
                   << " model=" << spec.id
                   << " before=" << compacted.before_tokens
                   << " after=" << compacted.after_tokens
+                  << " tools=" << compacted.tools_tokens
+                  << " fixed=" << compacted.fixed_tokens
+                  << " budget=" << compacted.budget_tokens
+                  << " hard=" << compacted.hard_limit_tokens
                   << " stored=" << compacted.stored << "\n";
+    }
+    if (!compacted.system_messages.empty() &&
+        messages_json != nullptr)
+    {
+        // Prefix (system/developer) and recent suffix keep their
+        // original JSON objects; citations go between them.
         Json new_messages = Json::makeArray();
+        size_t prefix = (std::min)(compacted.kept_prefix,
+                                   messages_json->items.size());
+        for (size_t i = 0; i < prefix; i++)
+        {
+            new_messages.items.push_back(messages_json->items[i]);
+        }
         for (const std::string& system_text :
              compacted.system_messages)
         {
@@ -545,13 +567,63 @@ RouterResponse RouterCore::handleChat(
                                compacted.kept_recent
                            ? messages_json->items.size() -
                                  compacted.kept_recent
-                           : 0;
+                           : prefix;
+        if (begin < prefix)
+        {
+            begin = prefix;
+        }
         for (size_t i = begin; i < messages_json->items.size();
              i++)
         {
             new_messages.items.push_back(messages_json->items[i]);
         }
         root.fields["messages"] = new_messages;
+    }
+
+    // Clamp generation to the room left in the physical ctx
+    // instead of refusing a prompt that fits. On Intel Arc the
+    // KV buffer is allocated at a fixed size for ctx and does
+    // not grow or shrink per request, so prompt + generation
+    // must stay inside that fixed buffer.
+    if (spec.ctx > 0)
+    {
+        int room = spec.ctx - compacted.after_tokens;
+        if (room < 1)
+        {
+            room = 1;
+        }
+        // Only clamp what would not fit. An unspecified
+        // max_tokens is left alone while room is ample; when
+        // the prompt leaves little room, cap generation at
+        // that room so it cannot run past the fixed KV buffer.
+        int allowance = chat.max_tokens;
+        if (allowance > room)
+        {
+            allowance = room;
+        }
+        if (allowance <= 0 && room < 16384)
+        {
+            allowance = room;
+        }
+        if (allowance > 0 && chat.max_tokens != allowance)
+        {
+            if (root.find("max_completion_tokens") != nullptr)
+            {
+                root.fields["max_completion_tokens"] =
+                    Json::makeNumber(std::to_string(allowance));
+            }
+            else
+            {
+                root.fields["max_tokens"] =
+                    Json::makeNumber(std::to_string(allowance));
+            }
+            std::cerr << "[router] max_tokens clamped model="
+                      << spec.id << " requested="
+                      << chat.max_tokens
+                      << " allowance=" << allowance
+                      << " room=" << room
+                      << " ctx=" << spec.ctx << "\n";
+        }
     }
 
     // Explicit arc:N recall from the last user message.
@@ -583,7 +655,7 @@ RouterResponse RouterCore::handleChat(
         if (!recall_text.empty() &&
             estimateTokens(recall_text) +
                     compacted.after_tokens <=
-                options.budget_tokens)
+                compacted.hard_limit_tokens)
         {
             Json* messages_field = root.find("messages");
             if (messages_field != nullptr &&

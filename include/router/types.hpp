@@ -23,8 +23,13 @@ struct ModelSpec
     std::string ov_device = "GPU"; // OpenVINO device name (openvino)
     int port = 0;
     std::string health_path = "/health";
-    int ctx = 65536;            // physical context
-    int arc_budget = 40960;     // prompt budget after compaction
+    // Physical context. On Intel Arc the KV buffer is
+    // allocated at a fixed size for ctx and cannot be resized
+    // per request, so raising ctx grows that fixed buffer
+    // (restart + VRAM check), and lowering arc_budget does
+    // not shrink it.
+    int ctx = 65536;
+    int arc_budget = 40960; // compaction target, not hard limit
     int arc_threshold = 131072; // >128K triggers full compaction
     double peak_vram_gb = 0;    // calibrated measured peak; 0 = uncalibrated
     double peak_ram_gb = 0;

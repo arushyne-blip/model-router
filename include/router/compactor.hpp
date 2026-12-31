@@ -17,7 +17,16 @@ struct Message
 
 struct CompactOptions
 {
-    int budget_tokens = 40960;     // physical prompt budget
+    // Compaction target for the prompt. This is not the hard
+    // limit: fixed overhead that cannot be compacted (tool
+    // definitions, the leading system/developer prompt) may
+    // exceed it on its own, as VS Code Copilot does even for a
+    // one-word user message. Refusing then would reject every
+    // request, so refusal uses hard_limit_tokens instead.
+    int budget_tokens = 40960;
+    // Hard prompt limit, normally ctx minus a small generation
+    // allowance. 0 means "same as budget_tokens".
+    int hard_limit_tokens = 0;
     int threshold_tokens = 131072; // >128K: full compaction
     size_t keep_recent = 6;
     bool vision = false;       // omit images unless enabled
@@ -30,14 +39,23 @@ struct CompactResult
     std::vector<Message> messages;
     int before_tokens = 0;
     int after_tokens = 0;
+    // Breakdown for logs and refusal messages: tool definitions
+    // and the leading system/developer prompt are fixed overhead
+    // (never dropped, never bundled into ARC).
+    int tools_tokens = 0;
+    int fixed_tokens = 0; // tools + leading system/developer
+    int budget_tokens = 0;
+    int hard_limit_tokens = 0;
     std::string trigger; // "" | "physical_budget" | "over_128k"
     size_t stored = 0;
-    // When compaction ran: messages[0..system_messages) are ARC
-    // citation system messages, the last kept_recent entries are
-    // the untouched recent suffix. Callers that forward the
-    // original JSON keep the suffix objects verbatim (tool_call_id
-    // and friends survive) and prepend system_messages.
+    // When compaction ran, the forwarded messages are: the first
+    // kept_prefix originals (leading system/developer, verbatim),
+    // then ARC citation system messages, then the last
+    // kept_recent originals (untouched recent suffix). Callers
+    // that forward the original JSON keep prefix and suffix
+    // objects verbatim (tool_call_id and friends survive).
     std::vector<std::string> system_messages;
+    size_t kept_prefix = 0;
     size_t kept_recent = 0;
     std::string error; // explicit, never send overflow silently
 };

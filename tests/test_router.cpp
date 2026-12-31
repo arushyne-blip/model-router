@@ -598,6 +598,139 @@ int main()
               st.body.find("\"entries\":0") == std::string::npos);
     }
 
+    // Estimator: ASCII/JSON is not 2 bytes per token. The old
+    // bytes/2 estimate made a VS Code "hello" (huge system
+    // prompt + tool definitions, tiny user text) exceed the
+    // 40960 budget and compaction refused it with 413.
+    {
+        CHECK(estimateTokens(std::string(30000, 'a')) <= 10000);
+        std::string jp;
+        for (int i = 0; i < 10000; i++)
+        {
+            jp += "\xe3\x81\x82"; // one JP char, 3 bytes
+        }
+        CHECK(estimateTokens(jp) <= 12000);
+        CHECK(estimateTokens(jp) >= 8000); // still conservative
+    }
+
+    // Router core: VS Code style hello. Fixed overhead (system
+    // prompt + tools) alone is over arc_budget but fits the
+    // physical ctx, so it must pass with tools and system
+    // intact, and max_tokens clamped to what is left.
+    {
+        FakeBackend backend;
+        FakeForwarder forwarder;
+        RouterCore core(twoModelConfig(), backend, forwarder, "");
+        std::string body =
+            "{\"model\":\"gemma-4-e4b-ov\",\"max_tokens\":32768,"
+            "\"tools\":[{\"type\":\"function\",\"function\":"
+            "{\"name\":\"lookup\",\"description\":\"" +
+            std::string(90000, 't') +
+            "\"}}],\"messages\":[{\"role\":\"system\","
+            "\"content\":\"SYSHEAD" +
+            std::string(40000, 's') +
+            "\"},{\"role\":\"user\",\"content\":\"hello\"}]}";
+        HttpRequest request;
+        request.method = "POST";
+        request.path = "/v1/chat/completions";
+        request.body = body;
+        auto r = core.handle(request, nullptr, nullptr);
+        CHECK(r.status == 200);
+        CHECK(forwarder.last_body.find("lookup") !=
+              std::string::npos); // tools not dropped
+        CHECK(forwarder.last_body.find("SYSHEAD") !=
+              std::string::npos); // system not bundled away
+        CHECK(forwarder.last_body.find("hello") !=
+              std::string::npos);
+        // Generation allowance clamped below the request and
+        // above zero instead of refusing the whole request.
+        size_t pos = forwarder.last_body.find("\"max_tokens\":");
+        CHECK(pos != std::string::npos);
+        if (pos != std::string::npos)
+        {
+            int clamped = std::stoi(
+                forwarder.last_body.substr(pos + 13));
+            CHECK(clamped > 0 && clamped < 32768);
+        }
+    }
+
+    // Compactor: fixed overhead over budget, long history.
+    // History is bundled down to the hard limit; the system
+    // prompt and tools stay. Past the hard limit the refusal
+    // carries the breakdown instead of a bare 413.
+    {
+        MemoryArcStore store;
+        std::vector<Message> msgs;
+        msgs.push_back(
+            {"system", std::string(40000, 's'), "", false});
+        for (int i = 0; i < 40; i++)
+        {
+            msgs.push_back({"user", std::string(3000, 'x'),
+                            "", false});
+        }
+        msgs.push_back({"user", "hello", "", false});
+        std::string tools(90000, 't');
+        CompactOptions opt;
+        opt.budget_tokens = 40960;
+        opt.hard_limit_tokens = 64512;
+        auto r = compact(store, msgs, tools, opt);
+        CHECK(r.fixed_tokens > opt.budget_tokens);
+        CHECK(r.ok);
+        CHECK(r.after_tokens <= opt.hard_limit_tokens);
+        CHECK(r.kept_prefix == 1);
+        CHECK(r.messages[0].role == "system" &&
+              r.messages[0].content.size() == 40000);
+        CHECK(r.stored > 0);
+
+        // Fixed overhead alone past the hard limit: refuse with
+        // numbers, tools still not dropped to make it fit.
+        std::vector<Message> hello = {
+            {"system", std::string(120000, 's'), "", false},
+            {"user", "hello", "", false}};
+        auto r2 = compact(store, hello, tools, opt);
+        CHECK(!r2.ok);
+        CHECK(r2.error.find("tools") != std::string::npos);
+        CHECK(r2.error.find("hard limit") != std::string::npos);
+        CHECK(r2.tools_tokens > 0 && r2.fixed_tokens > 0);
+    }
+
+    // Compactor: recent suffix alone too large keeps fewer
+    // messages instead of refusing; split never orphans a
+    // tool result from its tool_calls.
+    {
+        MemoryArcStore store;
+        std::vector<Message> msgs;
+        for (int i = 0; i < 6; i++)
+        {
+            msgs.push_back({"user", std::string(6000, 'x'),
+                            "", false});
+        }
+        msgs.push_back({"user", "hello", "", false});
+        CompactOptions opt;
+        opt.budget_tokens = 2000;
+        opt.hard_limit_tokens = 10000;
+        auto r = compact(store, msgs, "", opt);
+        CHECK(r.ok);
+        CHECK(r.kept_recent == 1);
+        CHECK(r.messages.back().content == "hello");
+
+        std::vector<Message> tool_msgs;
+        for (int i = 0; i < 3; i++)
+        {
+            tool_msgs.push_back({"user", std::string(3000, 'x'),
+                                 "", false});
+        }
+        tool_msgs.push_back({"assistant", "",
+                             std::string(300, 'c'), false});
+        tool_msgs.push_back({"tool", "result", "", false});
+        tool_msgs.push_back({"user", "next", "", false});
+        opt.budget_tokens = 1500;
+        opt.keep_recent = 2;
+        auto r2 = compact(store, tool_msgs, "", opt);
+        CHECK(r2.ok);
+        CHECK(r2.kept_recent == 3); // assistant pulled back in
+    }
+
     // Config: [router] section
     {
         ConfigParser parser;
