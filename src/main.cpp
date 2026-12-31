@@ -193,6 +193,10 @@ const char* backendName(router::Backend backend)
     {
         return "openvino";
     }
+    else if (backend == router::Backend::Ovms)
+    {
+        return "ovms";
+    }
     else
     {
         return "external";

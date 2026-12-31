@@ -188,7 +188,7 @@ bool HttpForwarder::forward(
     HttpClientResult& result)
 {
     return httpClientRequest("127.0.0.1", spec.port, "POST",
-                             "/v1/chat/completions", body,
+                             spec.forward_path, body,
                              "application/json", 0, on_head,
                              on_chunk, result);
 }

@@ -149,13 +149,14 @@ bool ProcessBackend::identityMatches(const ModelSpec& spec,
                                      std::string& reported) const
 {
     reported = "";
-    if (spec.backend != Backend::OpenVino)
+    if (spec.backend != Backend::OpenVino &&
+        spec.backend != Backend::Ovms)
     {
         return true; // llama.cpp/Maya report paths or other ids
     }
     HttpClientResult result;
     bool ok = httpClientRequest("127.0.0.1", spec.port, "GET",
-                                "/v1/models", "",
+                                spec.models_path, "",
                                 "application/json", 2, nullptr,
                                 nullptr, result);
     if (!ok || result.status != 200)
@@ -627,7 +628,7 @@ bool ProcessBackend::warmup(const ModelSpec& spec,
         "\"max_tokens\":1,\"stream\":false}";
     HttpClientResult result;
     bool ok = httpClientRequest("127.0.0.1", spec.port, "POST",
-                                "/v1/chat/completions", body,
+                                spec.forward_path, body,
                                 "application/json",
                                 startup_timeout_sec_, nullptr,
                                 nullptr, result);

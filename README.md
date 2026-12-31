@@ -25,14 +25,18 @@ Addressable Recall Compaction（ARC）とcompactionを、バックエンドに
 - compactionと、最終ペイロード全体を見る送信前ガード
 - 秘密らしき内容の保存拒否
 - 認証（APIキー、任意・標準は無効）
-- OpenVINO用OpenAI互換バックエンド（`openvino-backend`。
-  実エンジンは `MODEL_ROUTER_OPENVINO=ON` のときだけ）
+- OpenVINO Model Server（OVMS）をバックエンドにする形
+  （`backend = ovms`、`/v3` APIへ転送）
+- 予備のOpenVINO用OpenAI互換バックエンド
+  （`openvino-backend`。実エンジンは
+  `MODEL_ROUTER_OPENVINO=ON` のときだけ）
 - 設定ファイルの読み込み
 
 SQLite保存はまだ差し替え口（インターフェース）だけです。
 ARCは現在メモリ保存で、ルーターを再起動すると消えます。
-OpenVINOバックエンドは単一モデル専用のOpenAI互換プロセス
-として用意しています（[docs/OPENVINO.md](docs/OPENVINO.md)）。
+OpenVINO側は公式のOpenVINO Model Server（OVMS）を
+バックエンドにする形が本命で、自前バックエンドは予備です
+（[docs/OPENVINO.md](docs/OPENVINO.md)）。
 
 仕様案は [docs/SPEC.md](docs/SPEC.md)、コーディングスタイルは
 [docs/CODING-STYLE.md](docs/CODING-STYLE.md)、設定例は
@@ -141,11 +145,26 @@ FTS5 trigramは、SQLiteの全文検索で本文を3文字ずつ重ねて
 ### OpenVINOバックエンド（小さいモデル用）
 
 大きなモデルはMayaが本命で、OpenVINOはVRAMに載る小さい
-モデル用の補助です。Gemma 4をOpenVINO IR形式に変換した
-フォルダを使い、`openvino-backend` がOpenAI互換の
-`/v1/chat/completions`（stream対応）、`/v1/models`、
-`/health` を出します。画像解析はオミットし、画像入りは
-明示エラーにします。
+モデル用の補助です。本命は公式のOpenVINO Model Server
+（OVMS、GitHub `openvinotoolkit/model_server` のWindows
+バイナリパッケージ）をバックエンドにする形です。
+Gemma 4のchat templateは隣接文字列リテラル
+（`raise_exception("..." "...")`）を含み、GenAIのC++
+Jinjaパーサが259行目付近で拒否しますが、OVMSは
+埋め込みPythonのJinja2で描画します。OVMSのAPIは
+`/v3/chat/completions`・`/v3/models` なので、設定で
+`forward_path` / `models_path` を `/v3` にします
+（ルーター入口は `/v1` のまま）。E4Bと12Bは同じ
+8084番で排他に入れ、切り替えはルーターが担います。
+配置は `C:\ai\ovms\ovms.exe` と
+`C:\ai\models\gemma-4-*-int4-ov\` です。詳しくは
+[docs/OPENVINO.md](docs/OPENVINO.md) を見てください。
+
+以下は予備の自前 `openvino-backend` の説明です。
+Gemma 4をOpenVINO IR形式に変換したフォルダを使い、
+OpenAI互換の `/v1/chat/completions`（stream対応）、
+`/v1/models`、`/health` を出します。画像解析は
+オミットし、画像入りは明示エラーにします。
 
 既定はOpenVINO GenAIなしでビルドされ、スタブエンジンが
 理由を出して止まります（「built without OpenVINO GenAI; rebuild with -DMODEL_ROUTER_OPENVINO=ON」と
@@ -205,8 +224,8 @@ Windowsで `C:\ai` に置く場合の配置は次の形です。
 
 ```
 C:\ai\model-router.exe
-C:\ai\openvino-backend.exe
 C:\ai\model-router.ini
+C:\ai\ovms\ovms.exe               （OVMS一式、pythonも残す）
 C:\ai\models\gemma-4-e4b-int4-ov\   （モデルファイル一式）
 C:\ai\models\gemma-4-12b-int4-ov\   （モデルファイル一式）
 C:\ai\logs\                        （バックエンドのログ）
@@ -290,8 +309,9 @@ Intel B580用は、Mayaを `START-MAYA.bat --backend intel
 --host 127.0.0.1 --port 8080` で起動し、初回セットアップで
 `--context 65536 --no-vision` を保存する形を記載しています。
 Mayaの健康確認パスと停止方法は未確認のため、設定例に明記しています。
-OpenVINO用は `gemma-4-e4b-ov` と `gemma-4-12b-ov` が
-同じ8084番で排他に入っています（ポート変更は不要です）。
+OpenVINO用はOVMSをバックエンドにし、
+`gemma-4-e4b-ov` と `gemma-4-12b-ov` が同じ8084番で
+排他に入っています（ポート変更は不要です）。
 
 ## ビルド
 
@@ -401,8 +421,10 @@ CMakeプリセット `linux-gcc`、`linux-gcc-debug`、`linux-clang` もあり�
   （認証は一応付けられる形で、標準は無効です）
 - 実物のVisual Studio 2019とIntelコンパイラでのビルド
 - Mayaの健康確認パスと停止方法（実機確認が要ります）
-- OpenVINO GenAI実エンジンのB580実機ビルドと実行、
-  Gemma 4変換済みモデルの対応と実測
+- OVMS（Windowsパッケージ）のB580実機での起動、
+  Gemma 4 E4B/12Bの読み込みと「hello」応答、
+  pipeline_type（VLM / VLM_CB / AUTO）の実測
+- 予備のOpenVINO GenAI実エンジンのB580実機ビルドと実行
 - ARCのSQLite保存（現在はメモリ保存で、再起動で消えます）
 
 個人利用・LAN内の範囲で使う前提です。その範囲を超える場合は、

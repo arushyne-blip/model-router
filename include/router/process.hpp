@@ -20,7 +20,7 @@ namespace router
 //
 // A backend that is already healthy before start() is adopted,
 // not duplicated. For OpenVINO backends the model id reported
-// by /v1/models must match; a mismatch is an explicit error
+// by models_path (/v1/models, OVMS: /v3/models) must match; a mismatch is an explicit error
 // instead of silently forwarding to the wrong model on the
 // same port. Adopted processes are not killed by stop() (the
 // router did not start them); they are only marked unloaded,

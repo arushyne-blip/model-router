@@ -164,6 +164,7 @@ public:
     {
         last_model = spec.id;
         last_body = body;
+        last_forward_path = spec.forward_path;
         if (delay_ms > 0)
         {
             std::this_thread::sleep_for(
@@ -244,6 +245,7 @@ public:
     }
     std::string last_model;
     std::string last_body;
+    std::string last_forward_path;
     int delay_ms = 0;
     bool error_status = false;
     bool die_mid_stream = false;
@@ -270,12 +272,18 @@ static Config twoModelConfig()
     Config cfg;
     cfg.device.vram_gb = 12;
     cfg.device.ram_gb = 48;
-    ModelSpec e4b = spec("gemma-4-e4b-ov", Backend::OpenVino, 5, 2);
+    ModelSpec e4b = spec("gemma-4-e4b-ov", Backend::Ovms, 5, 2);
     e4b.port = 8084; // same port: exclusive, no coexist entry
-    e4b.command = "openvino-backend --model-id gemma-4-e4b-ov";
-    ModelSpec b12 = spec("gemma-4-12b-ov", Backend::OpenVino, 9, 2);
+    e4b.command = "ovms.exe --model_name gemma-4-e4b-ov";
+    e4b.forward_path = "/v3/chat/completions";
+    e4b.models_path = "/v3/models";
+    e4b.health_path = "/v3/models";
+    ModelSpec b12 = spec("gemma-4-12b-ov", Backend::Ovms, 9, 2);
     b12.port = 8084;
-    b12.command = "openvino-backend --model-id gemma-4-12b-ov";
+    b12.command = "ovms.exe --model_name gemma-4-12b-ov";
+    b12.forward_path = "/v3/chat/completions";
+    b12.models_path = "/v3/models";
+    b12.health_path = "/v3/models";
     cfg.models = {e4b, b12};
     return cfg;
 }
@@ -518,6 +526,33 @@ int main()
         CHECK(cfg.models[0].backend == Backend::OpenVino);
         CHECK(cfg.models[0].ov_device == "GPU");
         CHECK(cfg.models[0].model_dir == "<model-dir>");
+        CHECK(cfg.models[0].forward_path ==
+              "/v1/chat/completions");
+    }
+
+    // Config: OVMS backend (external ovms.exe, /v3 API)
+    {
+        ConfigParser parser;
+        Config cfg;
+        std::string error;
+        bool ok = parser.parse(
+            "[model:gemma-4-12b-ov]\nbackend=ovms\nport=8084\n"
+            "health_path=/v3/models\n"
+            "forward_path=/v3/chat/completions\n"
+            "models_path=/v3/models\n",
+            cfg, error);
+        CHECK(ok);
+        CHECK(cfg.models[0].backend == Backend::Ovms);
+        CHECK(cfg.models[0].forward_path ==
+              "/v3/chat/completions");
+        CHECK(cfg.models[0].models_path == "/v3/models");
+        // A path without the leading slash is a config error,
+        // not a silently broken forward.
+        Config bad;
+        CHECK(!parser.parse(
+            "[model:x]\nbackend=ovms\nport=8084\n"
+            "forward_path=v3/chat/completions\n",
+            bad, error));
     }
 
 
@@ -539,6 +574,9 @@ int main()
               backend.events[1] == "stop:gemma-4-e4b-ov" &&
               backend.events[2] == "start:gemma-4-12b-ov");
         CHECK(backend.running.size() == 1);
+        // OVMS serves chat under /v3, not /v1
+        CHECK(forwarder.last_forward_path ==
+              "/v3/chat/completions");
         // Unknown model and health/models surface
         CHECK(core.handle(chatRequest("nope", "hi"), nullptr,
                           nullptr)

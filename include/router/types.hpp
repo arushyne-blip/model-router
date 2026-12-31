@@ -11,6 +11,7 @@ enum class Backend
     Maya,
     LlamaCpp,
     OpenVino,
+    Ovms, // OpenVINO Model Server (external ovms.exe process)
     External
 };
 
@@ -23,6 +24,14 @@ struct ModelSpec
     std::string ov_device = "GPU"; // OpenVINO device name (openvino)
     int port = 0;
     std::string health_path = "/health";
+    // Chat endpoint on the backend itself. Most backends use
+    // /v1/chat/completions; OVMS serves its OpenAI-compatible
+    // API under /v3 (newer releases also answer /v1, but /v3
+    // is the documented path), so OVMS models set
+    // forward_path = /v3/chat/completions and
+    // models_path = /v3/models in config.
+    std::string forward_path = "/v1/chat/completions";
+    std::string models_path = "/v1/models";
     // Physical context. On Intel Arc the KV buffer is
     // allocated at a fixed size for ctx and cannot be resized
     // per request, so raising ctx grows that fixed buffer

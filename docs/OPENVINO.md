@@ -1,7 +1,118 @@
-# OpenVINOバックエンド（OpenAI互換）
+# OpenVINOバックエンド（OVMS / OpenAI互換）
 
-2026-12-31 準備版。Intel Arc B580用です。大きなモデルはMayaが
-本命で、OpenVINOはVRAMに載る小さいモデル用の補助です。
+2026-12-31 方向転換。Intel Arc B580用です。大きなモデルは
+Mayaが本命で、OpenVINOはVRAMに載る小さいモデル用の補助です。
+
+## 本命: OpenVINO Model Server（OVMS）
+
+自前の `openvino-backend` ではなく、公式のOpenVINO Model
+Server（GitHub `openvinotoolkit/model_server`、Releasesの
+Windowsバイナリパッケージ）をバックエンドにします。
+
+理由はchat templateです。Gemma 4の公式テンプレートは
+`raise_exception("..." "...")` のように隣接した文字列
+リテラル（Python式の暗黙連結、259行目付近）を使います。
+Jinja2では正しい構文ですが、OpenVINO GenAIのC++ Jinja
+パーサ（minja）は
+`expected closing parenthesis in call args at row 259`
+でテンプレート全体の解析を拒否するため、自前バックエンド
+では「hello」でも生成前に失敗します。テンプレート側を
+直し続けるのは切りがないので、描画をOVMSに任せます。
+OVMSのWindowsパッケージ（2026.5以降はOSごとに
+1パッケージ）は埋め込みPythonとJinja2を含み、
+chat templateをJinja2で描画します。`ovms\python`
+サブフォルダは消さないでください（消すと描画が
+簡易版に落ちます）。
+
+形は今までと同じで、ルーターがモデル名で切り替えます。
+
+```
+VS Code等
+   |  http://127.0.0.1:8090/v1/chat/completions
+model-router（ARC/compaction、切り替え調停）
+   |  同じ8084番で排他（coexistなし）
+   +-- ovms.exe（gemma-4-e4b-ov）  /v3/chat/completions
+   +-- ovms.exe（gemma-4-12b-ov）  /v3/chat/completions
+   +-- Maya / llama.cpp（別ポート）
+```
+
+- E4Bと12Bはどちらも8084番で、ポート変更は要りません。
+  切り替え時は載っているOVMSを止め、ポート解放を確認
+  してから次を起動します。生成中は止めず503（busy）です。
+- OVMSのOpenAI互換APIは `/v3` 配下です。設定で
+  `forward_path = /v3/chat/completions`、
+  `models_path = /v3/models`、`health_path = /v3/models`
+  と書きます。ルーター入口は `/v1` のままなので、
+  VS Code側の設定は変えません。
+- 健康確認は `/v3/models` で、載っているモデル名
+  （`--model_name`）が要求と一致するかも見ます。
+  同じポートに別モデルが残っていたら黙って転送せず
+  明示エラーにします。
+
+配置は `C:\ai` 基準です。
+
+```
+C:\ai\model-router.exe
+C:\ai\model-router.ini
+C:\ai\ovms\ovms.exe
+C:\ai\ovms\python\              （埋め込みPython、残す）
+C:\ai\models\gemma-4-e4b-int4-ov\   （取得済みモデル）
+C:\ai\models\gemma-4-12b-int4-ov\   （取得済みモデル）
+C:\ai\logs\
+```
+
+取得はGitHub ReleasesのWindowsパッケージを
+`C:\ai\ovms` へ展開し、`.\ovms\ovms.exe --version` で
+確認します。モデルは取得済みフォルダを `--model_path`
+で指すので再ダウンロードしません。起動コマンドは
+設定例（[config/intel-b580.example.ini](../config/intel-b580.example.ini)）
+の通りで、要点は次の形です。
+
+```
+call .\ovms\setupvars.bat && .\ovms\ovms.exe ^
+  --rest_port 8084 --rest_bind_address 127.0.0.1 ^
+  --model_path models\gemma-4-12b-int4-ov ^
+  --model_name gemma-4-12b-ov ^
+  --task text_generation --target_device GPU ^
+  --pipeline_type VLM ^
+  --tool_parser gemma4 --reasoning_parser gemma4 ^
+  --cache_dir .ovcache
+```
+
+- `--pipeline_type VLM` はGemma 4向けの明示です。
+  連続バッチの `VLM_CB` で出力が壊れる・KVバッファが
+  膨らむ報告があるため旧来のVLMに寄せています。
+  新しい版で直っていれば `AUTO` でも構いません。
+- `--target_device GPU` がB580を指すかは対象機で
+  確認してください（表示用GPUと取り違える場合は
+  `GPU.0` / `GPU.1`）。
+- 認証は付けていません。`127.0.0.1` にだけbindし、
+  LANへ開く場合はルーター側の認証を通してください。
+- 画像解析はオミットします（`vision = false`）。
+  画像を含むリクエストはルーターで明示エラー
+  （400、`vision_omitted`）にします。
+
+未確認事項（B580実機）:
+
+- OVMSのWindowsパッケージでの起動と、E4B/12Bの
+  `--model_path`（取得済みフォルダ）での読み込み。
+  読み込めない場合は `--source_model
+  OpenVINO/gemma-4-12B-it-int4-ov
+  --model_repository_path models` の形（初回に
+  `models\OpenVINO\...` へ取得）も候補です。
+- Gemma 4テンプレートがJinja2描画で通り、
+  「hello」に答えること。ツール呼び出しの往復。
+- `--pipeline_type VLM` と `VLM_CB` / `AUTO` の
+  速度・メモリ・出力の正しさ。文脈長とKVバッファ
+  （Intel Arcでは固定サイズ）の上限の指定方法。
+- 切り替え（E4B→12B、同じ8084番）の所要時間と、
+  停止でGPUメモリが解放されること。
+
+## 予備: 自前openvino-backend
+
+以下は従来の自前バックエンドです。OVMSで足りる間は
+使いませんが、単一モデル専用の小さなプロセスとして
+残しています。
 
 ## 形
 

@@ -175,6 +175,10 @@ Config ConfigParser::parseInternal(const std::string& text) const
             {
                 cur->backend = Backend::OpenVino;
             }
+            else if (v == "ovms")
+            {
+                cur->backend = Backend::Ovms;
+            }
             else if (v == "external")
             {
                 cur->backend = Backend::External;
@@ -203,6 +207,24 @@ Config ConfigParser::parseInternal(const std::string& text) const
         else if (k == "health_path")
         {
             cur->health_path = v;
+        }
+        else if (k == "forward_path")
+        {
+            if (v.empty() || v[0] != '/')
+            {
+                throw std::runtime_error(
+                    "forward_path must start with /: " + v);
+            }
+            cur->forward_path = v;
+        }
+        else if (k == "models_path")
+        {
+            if (v.empty() || v[0] != '/')
+            {
+                throw std::runtime_error(
+                    "models_path must start with /: " + v);
+            }
+            cur->models_path = v;
         }
         else if (k == "ctx")
         {
