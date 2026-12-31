@@ -7,6 +7,11 @@
 #include <thread>
 
 #if defined(_WIN32)
+// windows.h (pulled in by winsock2.h) defines min/max macros
+// unless NOMINMAX is set; they break std::min/std::max below.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 typedef SOCKET SocketHandle;
@@ -774,7 +779,8 @@ bool httpClientRequest(
 {
     result = HttpClientResult{};
     int connect_timeout_ms =
-        timeout_sec > 0 ? std::min(timeout_sec, 10) * 1000 : 10000;
+        timeout_sec > 0 ? (std::min)(timeout_sec, 10) * 1000
+                        : 10000;
     SocketHandle handle = connectTo(host, port, connect_timeout_ms);
     if (handle == kInvalidSocket)
     {

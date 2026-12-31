@@ -12,6 +12,11 @@
 #include <thread>
 
 #if defined(_WIN32)
+// windows.h defines min/max macros unless NOMINMAX is set;
+// they break std::min/std::max in any TU that includes it.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <csignal>

@@ -38,6 +38,16 @@ else()
   add_compile_options(-Wall -Wextra)
 endif()
 
+# windows.h defines min/max macros unless NOMINMAX is set; they
+# break std::min/std::max (e.g. src/http.cpp). Define it for every
+# target so headers that pull in windows.h indirectly (winsock2.h,
+# OpenVINO GenAI) are covered too. The .cpp files that include
+# windows.h/winsock2.h also define it before the include, so a
+# build that does not go through this CMakeLists still works.
+if(WIN32)
+  add_compile_definitions(NOMINMAX)
+endif()
+
 find_package(Threads REQUIRED)
 
 add_library(router-core

@@ -18,6 +18,11 @@
 #include <thread>
 
 #if defined(_WIN32)
+// windows.h (pulled in by winsock2.h) defines min/max macros
+// unless NOMINMAX is set; they break std::min/std::max.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 typedef SOCKET SocketHandle;
