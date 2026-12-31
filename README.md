@@ -138,18 +138,13 @@ FTS5 trigramは、SQLiteの全文検索で本文を3文字ずつ重ねて
 
 大きなモデルはMayaが本命で、VRAMに載る小さいモデルは
 llama.cpp（Intel ArcではSYCLバックエンド想定）で動かします。
-Gemma 4 E4Bと12Bは同じ8084番で排他に入れ、切り替えは
-ルーターが担います。モデルはGGUF形式のファイルを使い、
-mmprojを渡さないため画像解析はオミットされます
-（`vision = false`、画像入りは明示エラー）。
-`--alias` でモデル名をそろえ、`identity_check = true` と
-合わせて、同じポートで別のモデルが既に動いている場合は
-黙って転送せず明示エラーにします。配置は
-`C:\ai\llama.cpp\llama-server.exe` と
-`C:\ai\models\gemma-4-e4b.gguf` /
-`C:\ai\models\gemma-4-12b.gguf` です。詳しくは
-[config/intel-b580.example.ini](config/intel-b580.example.ini)
-を見てください。
+モデルはGGUF形式のファイルを使い、mmprojを渡さないため
+画像解析はオミットされます（`vision = false`、画像入りは
+明示エラー）。`--alias` でモデル名をそろえ、
+`identity_check = true` と合わせて、同じポートで別のモデルが
+既に動いている場合は黙って転送せず明示エラーにします。
+Intel B580用の設定例は、ひとまずMayaでARCを使うため
+Mayaだけの構成です。
 
 ### 認証（任意・標準は無効）
 
@@ -169,9 +164,7 @@ Windowsで `C:\ai` に置く場合の配置は次の形です。
 ```
 C:\ai\model-router.exe
 C:\ai\model-router.ini
-C:\ai\llama.cpp\llama-server.exe  （SYCL版、DLL一式も一緒に）
-C:\ai\models\gemma-4-e4b.gguf
-C:\ai\models\gemma-4-12b.gguf
+C:\ai\maya\START-MAYA.bat
 C:\ai\logs\                        （バックエンドのログ）
 ```
 
@@ -187,8 +180,7 @@ C:\ai\model-router.exe C:\ai\model-router.ini
 モデル名で切り替えます。設定だけ確認する場合は
 `model-router.exe model-router.ini --check` です。
 
-Gemma 4 E4Bと12Bのような排他モデルは、同じポート
-（設定例ではどちらも8084番）のままで変更は要りません。
+排他モデル同士は、同じポートのままで変更は要りません。
 `coexist` を書かないことが排他の指定です。切り替え時は
 載っている方を止め、ポートが解放されたことを確認してから
 次を起動します。生成中は止めず、競合したリクエストは
@@ -259,9 +251,7 @@ commandにフォルダ付きで書いた `.bat` / `.cmd` はその
 存在しない `working_dir` は黙って進めず、明示エラーに
 なります。起動ログと `--check` にも `working_dir` が出ます。
 Mayaの健康確認パスと停止方法は未確認のため、設定例に明記しています。
-小さいモデルはllama.cppをバックエンドにし、
-`gemma-4-e4b` と `gemma-4-12b` が同じ8084番で
-排他に入っています（ポート変更は不要です）。
+Intel B580用の設定例はMayaだけです。
 
 ## ビルド
 
