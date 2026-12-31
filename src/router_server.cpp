@@ -7,7 +7,6 @@
 #include <exception>
 #include <iostream>
 #include <new>
-#include <thread>
 
 namespace router
 {
@@ -128,11 +127,20 @@ RouterResponse RouterCore::errorResponse(
     OpenAiCodec codec;
     RouterResponse response;
     response.status = status;
-    response.body = codec.errorJson(
-        message,
-        status == 401 ? "authentication_error"
-                      : "invalid_request_error",
-        code);
+    // Busy/budget/backend failures are server-side conditions
+    // the client may retry, not a malformed request. Typing
+    // a 503 busy as invalid_request_error made VS Code report
+    // "invalid request error busy".
+    const char* type = "invalid_request_error";
+    if (status == 401)
+    {
+        type = "authentication_error";
+    }
+    else if (status >= 500)
+    {
+        type = "server_error";
+    }
+    response.body = codec.errorJson(message, type, code);
     response.retry_after_sec = retry_after_sec;
     return response;
 }
@@ -398,45 +406,6 @@ std::string RouterCore::ensureLoaded(const ModelSpec& spec,
     loaded_[spec.id] = true;
     status = 200;
     return "";
-}
-
-void RouterCore::maybeSwitchPending()
-{
-    if (stopping_.load())
-    {
-        return;
-    }
-    std::string pending_id;
-    {
-        std::lock_guard<std::mutex> lock(switch_mutex_);
-        auto pending = switcher_.takePendingIfIdle();
-        if (!pending)
-        {
-            return;
-        }
-        pending_id = *pending;
-    }
-    // Switch in the background so the finished generation's
-    // response is not delayed by the next model loading.
-    std::thread worker(
-        [this, pending_id]()
-        {
-            const ModelSpec* spec = findModel(pending_id);
-            if (spec == nullptr)
-            {
-                return;
-            }
-            std::lock_guard<std::mutex> lock(switch_mutex_);
-            int status = 200;
-            std::string error = ensureLoaded(*spec, status);
-            if (!error.empty())
-            {
-                std::cerr << "[router] pending switch to "
-                          << pending_id << " failed: " << error
-                          << "\n";
-            }
-        });
-    worker.detach();
 }
 
 RouterResponse RouterCore::handleChat(
@@ -711,8 +680,13 @@ RouterResponse RouterCore::handleChat(
             switcher_.markUnloaded(spec.id);
             loaded_[spec.id] = false;
         }
+        // Do not switch proactively for a pending caller:
+        // its request already returned 503 busy, and evicting
+        // this just-used model for it made client retries of
+        // two exclusive models repeat start/stop. Clear the
+        // stale record; the caller's retry drives one switch.
+        switcher_.expirePendingIfIdle();
     }
-    maybeSwitchPending();
 
     if (!transport_ok)
     {

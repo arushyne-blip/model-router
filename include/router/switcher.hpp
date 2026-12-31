@@ -10,8 +10,13 @@ namespace router
 {
 
 // Switching arbitration, same idea as the Jetson router:
-// last caller wins, never interrupt a generation, defer via pending,
-// refuse with a reasoned 503 instead of OOM.
+// last caller wins, never interrupt a generation, record the
+// competing caller as pending, refuse with a reasoned 503
+// instead of OOM. The pending switch is driven by that
+// caller's next request, never proactively after a generation
+// ends: the pending request already returned 503, and
+// proactively evicting the just-used model for it made client
+// retries ping-pong start/stop between exclusive models.
 enum class Decision
 {
     Forward,         // already loaded
@@ -42,8 +47,11 @@ public:
     const std::optional<std::string>& pending() const;
 
     SwitchResult request(const std::string& id);
-    // Call after a generation finishes; returns pending model to switch to.
-    std::optional<std::string> takePendingIfIdle();
+    // Call after a generation finishes. Clears a pending
+    // record once nothing is generating, without switching:
+    // the pending caller retries and drives the switch.
+    // Returns true when a pending record was cleared.
+    bool expirePendingIfIdle();
 
 private:
     bool fitsBudget(const ModelSpec& target,

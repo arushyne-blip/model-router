@@ -85,6 +85,12 @@ SwitchResult Switcher::request(const std::string& id)
 
     if (loaded_.count(id) != 0)
     {
+        // Last caller wins: asking for the loaded model again
+        // cancels any pending switch to another model. A stale
+        // pending left in place evicted the model the client
+        // had just asked for, and retries ping-ponged
+        // start/stop between exclusive models.
+        pending_.reset();
         return {Decision::Forward, {}, ""};
     }
 
@@ -117,7 +123,10 @@ SwitchResult Switcher::request(const std::string& id)
     {
         if (busy(other))
         {
-            pending_ = id; // switch after generation finishes
+            // Recorded for /health only. The caller gets a
+            // 503; its retry (the next actual request for
+            // this model) drives the switch once idle.
+            pending_ = id;
             return {Decision::Busy503,
                     {},
                     other + " is generating; not interrupting"};
@@ -127,22 +136,26 @@ SwitchResult Switcher::request(const std::string& id)
     return {Decision::StartAndForward, evict, ""};
 }
 
-std::optional<std::string> Switcher::takePendingIfIdle()
+bool Switcher::expirePendingIfIdle()
 {
     if (!pending_)
     {
-        return std::nullopt;
+        return false;
     }
     for (const auto& id : loaded_)
     {
         if (busy(id))
         {
-            return std::nullopt;
+            return false;
         }
     }
-    auto pending = pending_;
+    // Idle again: the pending request already returned 503,
+    // so do not switch proactively for it. Evicting the
+    // just-used model here is what made client retries of
+    // two exclusive models repeat start/stop. The next
+    // request for the pending model switches then.
     pending_.reset();
-    return pending;
+    return true;
 }
 
 } // namespace router

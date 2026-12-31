@@ -230,10 +230,16 @@ int main()
         auto r2 = sw.request("gemma");
         CHECK(r2.decision == Decision::Busy503);
         CHECK(sw.pending().has_value());
-        CHECK(!sw.takePendingIfIdle().has_value());
+        // Last caller wins: a fresh request for the loaded
+        // model cancels the stale pending switch. Otherwise
+        // the pending switch evicts the model the client just
+        // asked for again, and client retries ping-pong
+        // start/stop between the two exclusive models.
+        CHECK(sw.request("qwen-maya").decision ==
+              Decision::Forward);
+        CHECK(!sw.pending().has_value());
         sw.generationFinished("qwen-maya");
-        auto p = sw.takePendingIfIdle();
-        CHECK(p && *p == "gemma");
+        CHECK(!sw.pending().has_value());
         auto r3 = sw.request("gemma");
         CHECK(r3.decision == Decision::StartAndForward);
         CHECK(r3.evict.size() == 1 && r3.evict[0] == "qwen-maya");
@@ -501,8 +507,13 @@ int main()
     }
 
     // Router core: generation is never interrupted. A competing
-    // same-port request gets 503 + pending, then the switch
-    // runs after the generation finishes.
+    // same-port request gets 503 + pending. The switch must
+    // NOT then run proactively after the generation finishes:
+    // the pending request already returned 503, so evicting
+    // the just-used model for it makes client retries of the
+    // two exclusive models ping-pong start/stop (VS Code
+    // "hello", 2026-12-31). The next actual request for the
+    // pending model drives exactly one switch.
     {
         FakeBackend backend;
         FakeForwarder forwarder;
@@ -518,23 +529,50 @@ int main()
             });
         std::this_thread::sleep_for(
             std::chrono::milliseconds(100));
-        auto competing = core.handle(
-            chatRequest("gemma-4-12b-ov", "hi"), nullptr, nullptr);
-        CHECK(competing.status == 503);
-        CHECK(competing.retry_after_sec > 0);
+        // Competing retries while busy: 503 each time, and no
+        // start/stop churn at all.
+        for (int i = 0; i < 3; i++)
+        {
+            auto competing = core.handle(
+                chatRequest("gemma-4-12b-ov", "hi"), nullptr,
+                nullptr);
+            CHECK(competing.status == 503);
+            CHECK(competing.retry_after_sec > 0);
+            // Busy is a server-side condition, not a bad
+            // request: VS Code showed "invalid request error
+            // busy" for the old type.
+            CHECK(competing.body.find("server_error") !=
+                  std::string::npos);
+            CHECK(competing.body.find("invalid_request_error") ==
+                  std::string::npos);
+            CHECK(competing.body.find("busy") !=
+                  std::string::npos);
+        }
+        CHECK(backend.events.size() == 1 &&
+              backend.events[0] == "start:gemma-4-e4b-ov");
         worker.join();
         CHECK(first.status == 200);
-        // Pending switch runs in the background; wait for it.
-        for (int i = 0; i < 50 &&
-                        backend.running.count("gemma-4-12b-ov") ==
-                            0;
-             i++)
-        {
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(100));
-        }
-        CHECK(backend.running.count("gemma-4-12b-ov") == 1);
-        CHECK(backend.running.count("gemma-4-e4b-ov") == 0);
+        // No proactive pending switch after generation ends.
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(300));
+        CHECK(backend.running.count("gemma-4-e4b-ov") == 1);
+        CHECK(backend.running.count("gemma-4-12b-ov") == 0);
+        CHECK(backend.events.size() == 1);
+        // The client's retry drives exactly one switch.
+        forwarder.delay_ms = 0;
+        auto retry = core.handle(
+            chatRequest("gemma-4-12b-ov", "hi"), nullptr,
+            nullptr);
+        CHECK(retry.status == 200);
+        CHECK(backend.events.size() == 3 &&
+              backend.events[1] == "stop:gemma-4-e4b-ov" &&
+              backend.events[2] == "start:gemma-4-12b-ov");
+        // Asking the loaded model again starts/stops nothing.
+        auto again = core.handle(
+            chatRequest("gemma-4-12b-ov", "hi"), nullptr,
+            nullptr);
+        CHECK(again.status == 200);
+        CHECK(backend.events.size() == 3);
     }
 
     // Router core: auth optional, disabled by default

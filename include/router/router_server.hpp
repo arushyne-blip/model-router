@@ -58,9 +58,14 @@ struct RouterResponse
 //
 // Switching follows the confirmed spec: last caller wins, a
 // generation is never interrupted (competing request gets a
-// reasoned 503 and is recorded as pending; the switch runs
-// after the generation finishes), budget refusal is a 503
-// instead of OOM, and only explicit coexist pairs stay loaded.
+// reasoned 503 and is recorded as pending), budget refusal is
+// a 503 instead of OOM, and only explicit coexist pairs stay
+// loaded. The pending switch is driven by that caller's next
+// request, not proactively after the generation ends: the
+// pending request already returned 503, and proactively
+// evicting the just-used model for it made client retries of
+// two exclusive models repeat start/stop (2026-12-31). A
+// fresh request for the loaded model cancels pending.
 // Same-port exclusive models need no port change: eviction
 // stops the loaded backend and waits for the port to be
 // released before the next one starts.
@@ -105,7 +110,6 @@ private:
     // Ensures the target backend is loaded, evicting idle
     // non-coexist models. Returns "" on success.
     std::string ensureLoaded(const ModelSpec& spec, int& status);
-    void maybeSwitchPending();
 
     Config config_;
     BackendProcess& backend_;
