@@ -10,8 +10,6 @@ enum class Backend
 {
     Maya,
     LlamaCpp,
-    OpenVino,
-    Ovms, // OpenVINO Model Server (external ovms.exe process)
     External
 };
 
@@ -20,18 +18,20 @@ struct ModelSpec
     std::string id;
     Backend backend = Backend::LlamaCpp;
     std::string command;        // supplied by config; never guessed here
-    std::string model_dir;      // OpenVINO IR model folder (openvino)
-    std::string ov_device = "GPU"; // OpenVINO device name (openvino)
     int port = 0;
     std::string health_path = "/health";
-    // Chat endpoint on the backend itself. Most backends use
-    // /v1/chat/completions; OVMS serves its OpenAI-compatible
-    // API under /v3 (newer releases also answer /v1, but /v3
-    // is the documented path), so OVMS models set
-    // forward_path = /v3/chat/completions and
-    // models_path = /v3/models in config.
+    // Chat endpoint on the backend itself. Maya and llama.cpp
+    // both use the OpenAI-compatible /v1 paths.
     std::string forward_path = "/v1/chat/completions";
     std::string models_path = "/v1/models";
+    // When true, the id reported by models_path must match
+    // this model's id. Use it for same-port exclusive
+    // llama.cpp models started with --alias <id>, so a
+    // sibling already serving the port is an explicit error
+    // instead of silently receiving the request. Default
+    // false: llama.cpp without --alias reports the model
+    // file path, which would never match.
+    bool identity_check = false;
     // Physical context. On Intel Arc the KV buffer is
     // allocated at a fixed size for ctx and cannot be resized
     // per request, so raising ctx grows that fixed buffer
@@ -57,7 +57,7 @@ struct AuthSpec
 
 // Router entrance itself. Backends listen on their own ports;
 // clients talk to this one. Same-port exclusive models (for
-// example Gemma 4 E4B and 12B on one OpenVINO port) are fine:
+// example Gemma 4 E4B and 12B on one llama.cpp port) are fine:
 // switching stops the loaded one and waits for the port to be
 // released before starting the next.
 struct RouterSpec

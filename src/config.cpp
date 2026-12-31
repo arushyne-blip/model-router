@@ -171,14 +171,6 @@ Config ConfigParser::parseInternal(const std::string& text) const
             {
                 cur->backend = Backend::LlamaCpp;
             }
-            else if (v == "openvino")
-            {
-                cur->backend = Backend::OpenVino;
-            }
-            else if (v == "ovms")
-            {
-                cur->backend = Backend::Ovms;
-            }
             else if (v == "external")
             {
                 cur->backend = Backend::External;
@@ -191,14 +183,6 @@ Config ConfigParser::parseInternal(const std::string& text) const
         else if (k == "command")
         {
             cur->command = v;
-        }
-        else if (k == "model_dir")
-        {
-            cur->model_dir = v;
-        }
-        else if (k == "ov_device")
-        {
-            cur->ov_device = v;
         }
         else if (k == "port")
         {
@@ -225,6 +209,10 @@ Config ConfigParser::parseInternal(const std::string& text) const
                     "models_path must start with /: " + v);
             }
             cur->models_path = v;
+        }
+        else if (k == "identity_check")
+        {
+            cur->identity_check = truthy(v);
         }
         else if (k == "ctx")
         {

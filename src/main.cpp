@@ -1,5 +1,5 @@
 // model-router: resident OpenAI-compatible entrance that
-// switches backends (Maya / llama.cpp / OpenVINO) by model name.
+// switches backends (Maya / llama.cpp) by model name.
 //
 //   model-router <model-router.ini> [--check] [--host H] [--port N]
 //
@@ -188,14 +188,6 @@ const char* backendName(router::Backend backend)
     else if (backend == router::Backend::LlamaCpp)
     {
         return "llama";
-    }
-    else if (backend == router::Backend::OpenVino)
-    {
-        return "openvino";
-    }
-    else if (backend == router::Backend::Ovms)
-    {
-        return "ovms";
     }
     else
     {

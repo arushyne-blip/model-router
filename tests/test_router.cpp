@@ -3,7 +3,6 @@
 #include "router/config.hpp"
 #include "router/openai.hpp"
 #include "router/json.hpp"
-#include "router/openvino_backend.hpp"
 #include "router/router_server.hpp"
 #include "router/switcher.hpp"
 #include <iostream>
@@ -43,76 +42,6 @@ static ModelSpec spec(const std::string& id, Backend b, double vram,
     return m;
 }
 
-
-// Fake engine: verifies the OpenAI-compatible surface without
-// OpenVINO GenAI or any model file.
-class FakeEngine : public TextEngine
-{
-public:
-    bool load(const std::string& model_dir, const std::string& device,
-              std::string& error) override
-    {
-        if (model_dir.empty() || device.empty())
-        {
-            error = "model_dir and device are required";
-            return false;
-        }
-        loaded_ = true;
-        error.clear();
-        return true;
-    }
-
-    bool loaded() const override
-    {
-        return loaded_;
-    }
-
-    GenerationResult generate(
-        const std::vector<ChatMessage>& messages,
-        const GenerationParams& params,
-        const std::function<bool(const std::string&)>& on_token) override
-    {
-        GenerationResult result;
-        if (!loaded_)
-        {
-            result.error = "model is not loaded";
-            return result;
-        }
-        if (fail)
-        {
-            result.error = "fake generation failure";
-            return result;
-        }
-        result.text = "echo:" + messages.back().content;
-        if (empty)
-        {
-            result.text = "";
-        }
-        if (params.max_new_tokens > 0 &&
-            static_cast<int>(result.text.size()) > params.max_new_tokens)
-        {
-            result.text.resize(
-                static_cast<size_t>(params.max_new_tokens));
-            result.finish_reason = "length";
-        }
-        if (on_token && !silent_stream)
-        {
-            on_token(result.text);
-        }
-        result.ok = true;
-        return result;
-    }
-
-    // Failure shapes seen on the B580 machine (2026-12-31):
-    // generation "succeeds" with no text, or returns text
-    // without ever calling the streamer.
-    bool empty = false;
-    bool silent_stream = false;
-    bool fail = false;
-
-private:
-    bool loaded_ = false;
-};
 
 // Fake backend process + forwarder for router core tests.
 // Records start/stop order so same-port exclusive switching
@@ -269,21 +198,24 @@ static HttpRequest chatRequest(const std::string& model,
 
 static Config twoModelConfig()
 {
+    // Gemma 4 E4B and 12B via llama.cpp, same port 8084:
+    // exclusive, no coexist entry, no port change needed.
+    // --alias makes /v1/models report the router's model id,
+    // and identity_check makes a same-port sibling an
+    // explicit error instead of a silent wrong forward.
     Config cfg;
     cfg.device.vram_gb = 12;
     cfg.device.ram_gb = 48;
-    ModelSpec e4b = spec("gemma-4-e4b-ov", Backend::Ovms, 5, 2);
-    e4b.port = 8084; // same port: exclusive, no coexist entry
-    e4b.command = "ovms.exe --model_name gemma-4-e4b-ov";
-    e4b.forward_path = "/v3/chat/completions";
-    e4b.models_path = "/v3/models";
-    e4b.health_path = "/v3/models";
-    ModelSpec b12 = spec("gemma-4-12b-ov", Backend::Ovms, 9, 2);
+    ModelSpec e4b = spec("gemma-4-e4b", Backend::LlamaCpp, 5, 2);
+    e4b.port = 8084;
+    e4b.command =
+        "llama-server -m gemma-4-e4b.gguf --alias gemma-4-e4b";
+    e4b.identity_check = true;
+    ModelSpec b12 = spec("gemma-4-12b", Backend::LlamaCpp, 9, 2);
     b12.port = 8084;
-    b12.command = "ovms.exe --model_name gemma-4-12b-ov";
-    b12.forward_path = "/v3/chat/completions";
-    b12.models_path = "/v3/models";
-    b12.health_path = "/v3/models";
+    b12.command =
+        "llama-server -m gemma-4-12b.gguf --alias gemma-4-12b";
+    b12.identity_check = true;
     cfg.models = {e4b, b12};
     return cfg;
 }
@@ -450,109 +382,43 @@ int main()
     }
 
 
-    // OpenVINO backend: OpenAI-compatible surface with a fake engine
-    {
-        OpenVinoBackend backend(
-            "gemma4-ov",
-            std::unique_ptr<TextEngine>(new FakeEngine()));
-        std::string response;
-        CHECK(backend.handleHealth(response) == 503);
-        CHECK(backend.handleChat(
-                  "{\"model\":\"gemma4-ov\",\"messages\":"
-                  "[{\"role\":\"user\",\"content\":\"hi\"}]}",
-                  response) == 503);
-        std::string error;
-        CHECK(backend.load("<model-dir>", "GPU", error));
-        CHECK(backend.handleHealth(response) == 200);
-        CHECK(backend.handleModels(response) == 200);
-        CHECK(response.find("gemma4-ov") != std::string::npos);
-        CHECK(backend.handleChat(
-                  "{\"model\":\"gemma4-ov\",\"messages\":"
-                  "[{\"role\":\"system\",\"content\":\"s\"},"
-                  "{\"role\":\"user\",\"content\":\"hello\"}]}",
-                  response) == 200);
-        CHECK(response.find("echo:hello") != std::string::npos);
-        CHECK(response.find("chat.completion") != std::string::npos);
-        // Wrong model, bad JSON, image while vision is omitted
-        CHECK(backend.handleChat(
-                  "{\"model\":\"other\",\"messages\":"
-                  "[{\"role\":\"user\",\"content\":\"hi\"}]}",
-                  response) == 404);
-        CHECK(backend.handleChat("not json", response) == 400);
-        CHECK(backend.handleChat(
-                  "{\"model\":\"gemma4-ov\",\"messages\":"
-                  "[{\"role\":\"user\",\"content\":"
-                  "[{\"type\":\"text\",\"text\":\"look\"},"
-                  "{\"type\":\"image_url\",\"image_url\":"
-                  "{\"url\":\"x\"}}]}]}",
-                  response) == 400);
-        CHECK(response.find("vision_omitted") != std::string::npos);
-        // Streaming chunks end with [DONE]
-        std::string streamed;
-        auto on_chunk = [&streamed](const std::string& chunk)
-        {
-            streamed += chunk;
-            return true;
-        };
-        CHECK(backend.handleChatStream(
-                  "{\"model\":\"gemma4-ov\",\"stream\":true,"
-                  "\"messages\":[{\"role\":\"user\","
-                  "\"content\":\"hi\"}]}",
-                  on_chunk, response) == 200);
-        CHECK(streamed.find("echo:hi") != std::string::npos);
-        CHECK(streamed.find("[DONE]") != std::string::npos);
-        // Stub engine (built without OpenVINO GenAI) refuses clearly.
-        // Skipped when the real engine is compiled in.
-#if !defined(MODEL_ROUTER_HAVE_OPENVINO)
-        std::unique_ptr<TextEngine> stub = makeOpenVinoEngine();
-        std::string stub_error;
-        CHECK(!stub->load("<model-dir>", "GPU", stub_error));
-        CHECK(stub_error.find("MODEL_ROUTER_OPENVINO") !=
-              std::string::npos);
-#endif
-    }
-
-    // Config: openvino backend keys
+    // Config: llama backend keys, identity_check, and
+    // forward_path validation
     {
         ConfigParser parser;
         Config cfg;
         std::string error;
         bool ok = parser.parse(
-            "[model:gemma4-ov]\nbackend=openvino\nport=8084\n"
-            "model_dir=<model-dir>\nov_device=GPU\nvision=false\n",
+            "[model:gemma-4-12b]\nbackend=llama\nport=8084\n"
+            "health_path=/health\nidentity_check=true\n"
+            "vision=false\n",
             cfg, error);
         CHECK(ok);
         CHECK(cfg.models.size() == 1);
-        CHECK(cfg.models[0].backend == Backend::OpenVino);
-        CHECK(cfg.models[0].ov_device == "GPU");
-        CHECK(cfg.models[0].model_dir == "<model-dir>");
+        CHECK(cfg.models[0].backend == Backend::LlamaCpp);
+        CHECK(cfg.models[0].identity_check);
         CHECK(cfg.models[0].forward_path ==
               "/v1/chat/completions");
-    }
-
-    // Config: OVMS backend (external ovms.exe, /v3 API)
-    {
-        ConfigParser parser;
-        Config cfg;
-        std::string error;
-        bool ok = parser.parse(
-            "[model:gemma-4-12b-ov]\nbackend=ovms\nport=8084\n"
-            "health_path=/v3/models\n"
-            "forward_path=/v3/chat/completions\n"
-            "models_path=/v3/models\n",
-            cfg, error);
-        CHECK(ok);
-        CHECK(cfg.models[0].backend == Backend::Ovms);
-        CHECK(cfg.models[0].forward_path ==
-              "/v3/chat/completions");
-        CHECK(cfg.models[0].models_path == "/v3/models");
+        CHECK(cfg.models[0].models_path == "/v1/models");
+        // identity_check defaults to false (llama.cpp without
+        // --alias reports the model file path).
+        Config plain;
+        CHECK(parser.parse(
+            "[model:gemma]\nbackend=llama\nport=8083\n",
+            plain, error));
+        CHECK(!plain.models[0].identity_check);
         // A path without the leading slash is a config error,
         // not a silently broken forward.
         Config bad;
         CHECK(!parser.parse(
-            "[model:x]\nbackend=ovms\nport=8084\n"
-            "forward_path=v3/chat/completions\n",
+            "[model:x]\nbackend=llama\nport=8084\n"
+            "forward_path=v1/chat/completions\n",
             bad, error));
+        // Unknown backend names are refused, not guessed.
+        Config unknown;
+        CHECK(!parser.parse(
+            "[model:x]\nbackend=nope\nport=8084\n",
+            unknown, error));
     }
 
 
@@ -562,21 +428,21 @@ int main()
         FakeBackend backend;
         FakeForwarder forwarder;
         RouterCore core(twoModelConfig(), backend, forwarder, "");
-        auto r1 = core.handle(chatRequest("gemma-4-e4b-ov", "hi"),
+        auto r1 = core.handle(chatRequest("gemma-4-e4b", "hi"),
                               nullptr, nullptr);
         CHECK(r1.status == 200);
         CHECK(backend.events.size() == 1 &&
-              backend.events[0] == "start:gemma-4-e4b-ov");
-        auto r2 = core.handle(chatRequest("gemma-4-12b-ov", "hi"),
+              backend.events[0] == "start:gemma-4-e4b");
+        auto r2 = core.handle(chatRequest("gemma-4-12b", "hi"),
                               nullptr, nullptr);
         CHECK(r2.status == 200);
         CHECK(backend.events.size() == 3 &&
-              backend.events[1] == "stop:gemma-4-e4b-ov" &&
-              backend.events[2] == "start:gemma-4-12b-ov");
+              backend.events[1] == "stop:gemma-4-e4b" &&
+              backend.events[2] == "start:gemma-4-12b");
         CHECK(backend.running.size() == 1);
-        // OVMS serves chat under /v3, not /v1
+        // llama.cpp serves chat under /v1
         CHECK(forwarder.last_forward_path ==
-              "/v3/chat/completions");
+              "/v1/chat/completions");
         // Unknown model and health/models surface
         CHECK(core.handle(chatRequest("nope", "hi"), nullptr,
                           nullptr)
@@ -586,21 +452,21 @@ int main()
         health.path = "/health";
         auto h = core.handle(health, nullptr, nullptr);
         CHECK(h.status == 200 &&
-              h.body.find("gemma-4-12b-ov") !=
+              h.body.find("gemma-4-12b") !=
                   std::string::npos);
         HttpRequest models;
         models.method = "GET";
         models.path = "/v1/models";
         auto m = core.handle(models, nullptr, nullptr);
         CHECK(m.status == 200 &&
-              m.body.find("gemma-4-e4b-ov") != std::string::npos &&
-              m.body.find("gemma-4-12b-ov") != std::string::npos);
+              m.body.find("gemma-4-e4b") != std::string::npos &&
+              m.body.find("gemma-4-12b") != std::string::npos);
         // Streaming passes through
         std::string streamed;
         HttpRequest stream_req =
-            chatRequest("gemma-4-12b-ov", "hi");
+            chatRequest("gemma-4-12b", "hi");
         stream_req.body =
-            "{\"model\":\"gemma-4-12b-ov\",\"stream\":true,"
+            "{\"model\":\"gemma-4-12b\",\"stream\":true,"
             "\"messages\":[{\"role\":\"user\","
             "\"content\":\"hi\"}]}";
         auto on_head = [](int, const std::string&)
@@ -635,7 +501,7 @@ int main()
             [&]()
             {
                 first = core.handle(
-                    chatRequest("gemma-4-e4b-ov", "slow"),
+                    chatRequest("gemma-4-e4b", "slow"),
                     nullptr, nullptr);
             });
         std::this_thread::sleep_for(
@@ -645,7 +511,7 @@ int main()
         for (int i = 0; i < 3; i++)
         {
             auto competing = core.handle(
-                chatRequest("gemma-4-12b-ov", "hi"), nullptr,
+                chatRequest("gemma-4-12b", "hi"), nullptr,
                 nullptr);
             CHECK(competing.status == 503);
             CHECK(competing.retry_after_sec > 0);
@@ -660,27 +526,27 @@ int main()
                   std::string::npos);
         }
         CHECK(backend.events.size() == 1 &&
-              backend.events[0] == "start:gemma-4-e4b-ov");
+              backend.events[0] == "start:gemma-4-e4b");
         worker.join();
         CHECK(first.status == 200);
         // No proactive pending switch after generation ends.
         std::this_thread::sleep_for(
             std::chrono::milliseconds(300));
-        CHECK(backend.running.count("gemma-4-e4b-ov") == 1);
-        CHECK(backend.running.count("gemma-4-12b-ov") == 0);
+        CHECK(backend.running.count("gemma-4-e4b") == 1);
+        CHECK(backend.running.count("gemma-4-12b") == 0);
         CHECK(backend.events.size() == 1);
         // The client's retry drives exactly one switch.
         forwarder.delay_ms = 0;
         auto retry = core.handle(
-            chatRequest("gemma-4-12b-ov", "hi"), nullptr,
+            chatRequest("gemma-4-12b", "hi"), nullptr,
             nullptr);
         CHECK(retry.status == 200);
         CHECK(backend.events.size() == 3 &&
-              backend.events[1] == "stop:gemma-4-e4b-ov" &&
-              backend.events[2] == "start:gemma-4-12b-ov");
+              backend.events[1] == "stop:gemma-4-e4b" &&
+              backend.events[2] == "start:gemma-4-12b");
         // Asking the loaded model again starts/stops nothing.
         auto again = core.handle(
-            chatRequest("gemma-4-12b-ov", "hi"), nullptr,
+            chatRequest("gemma-4-12b", "hi"), nullptr,
             nullptr);
         CHECK(again.status == 200);
         CHECK(backend.events.size() == 3);
@@ -693,10 +559,10 @@ int main()
         Config cfg = twoModelConfig();
         cfg.auth.enabled = true;
         RouterCore core(cfg, backend, forwarder, "test-key");
-        CHECK(core.handle(chatRequest("gemma-4-e4b-ov", "hi"),
+        CHECK(core.handle(chatRequest("gemma-4-e4b", "hi"),
                           nullptr, nullptr)
                   .status == 401);
-        HttpRequest ok_req = chatRequest("gemma-4-e4b-ov", "hi");
+        HttpRequest ok_req = chatRequest("gemma-4-e4b", "hi");
         ok_req.headers["authorization"] = "Bearer test-key";
         CHECK(core.handle(ok_req, nullptr, nullptr).status ==
               200);
@@ -715,7 +581,7 @@ int main()
         cfg.models[0].arc_budget = 2000;
         RouterCore core(cfg, backend, forwarder, "");
         std::string body =
-            "{\"model\":\"gemma-4-e4b-ov\","
+            "{\"model\":\"gemma-4-e4b\","
             "\"tools\":[{\"type\":\"function\","
             "\"function\":{\"name\":\"lookup\"}}],"
             "\"messages\":[";
@@ -771,7 +637,7 @@ int main()
         FakeForwarder forwarder;
         RouterCore core(twoModelConfig(), backend, forwarder, "");
         std::string body =
-            "{\"model\":\"gemma-4-e4b-ov\",\"max_tokens\":32768,"
+            "{\"model\":\"gemma-4-e4b\",\"max_tokens\":32768,"
             "\"tools\":[{\"type\":\"function\",\"function\":"
             "{\"name\":\"lookup\",\"description\":\"" +
             std::string(90000, 't') +
@@ -888,7 +754,7 @@ int main()
         bool ok = parser.parse(
             "[router]\nhost=127.0.0.1\nport=8090\n"
             "startup_timeout_sec=600\nlog_dir=logs\n"
-            "[model:gemma-4-12b-ov]\nbackend=openvino\n"
+            "[model:gemma-4-12b]\nbackend=llama\n"
             "port=8084\n",
             cfg, error);
         CHECK(ok);
@@ -911,75 +777,6 @@ int main()
         CHECK(out.find("1.50") != std::string::npos);
     }
 
-    // OpenVINO backend: no silent empty output. On the B580
-    // machine the GPU ran, its memory was freed, and VS Code
-    // showed nothing with a 0-byte log (2026-12-31). An empty
-    // generation must be an explicit error, text returned
-    // without streamer calls must still reach the client,
-    // and a failed streaming generation must emit an error
-    // chunk instead of a bare [DONE].
-    {
-        FakeEngine* engine = new FakeEngine();
-        OpenVinoBackend backend(
-            "gemma4-ov",
-            std::unique_ptr<TextEngine>(engine));
-        std::string error;
-        std::string response;
-        CHECK(backend.load("<model-dir>", "GPU", error));
-
-        engine->empty = true;
-        CHECK(backend.handleChat(
-                  "{\"model\":\"gemma4-ov\",\"messages\":"
-                  "[{\"role\":\"user\",\"content\":\"hello\"}]}",
-                  response) == 503);
-        CHECK(response.find("generation_empty") !=
-              std::string::npos);
-
-        std::string streamed;
-        auto on_chunk = [&streamed](const std::string& chunk)
-        {
-            streamed += chunk;
-            return true;
-        };
-        CHECK(backend.handleChatStream(
-                  "{\"model\":\"gemma4-ov\",\"stream\":true,"
-                  "\"messages\":[{\"role\":\"user\","
-                  "\"content\":\"hello\"}]}",
-                  on_chunk, response) == 503);
-        CHECK(streamed.find("generation_empty") !=
-              std::string::npos);
-        CHECK(streamed.find("[DONE]") != std::string::npos);
-        engine->empty = false;
-
-        // Engine returns text but never calls the streamer:
-        // the text must not be discarded.
-        engine->silent_stream = true;
-        streamed.clear();
-        CHECK(backend.handleChatStream(
-                  "{\"model\":\"gemma4-ov\",\"stream\":true,"
-                  "\"messages\":[{\"role\":\"user\","
-                  "\"content\":\"hello\"}]}",
-                  on_chunk, response) == 200);
-        CHECK(streamed.find("echo:hello") !=
-              std::string::npos);
-        CHECK(streamed.find("[DONE]") != std::string::npos);
-        engine->silent_stream = false;
-
-        // Generation failure mid-stream: error chunk, not
-        // silence.
-        engine->fail = true;
-        streamed.clear();
-        CHECK(backend.handleChatStream(
-                  "{\"model\":\"gemma4-ov\",\"stream\":true,"
-                  "\"messages\":[{\"role\":\"user\","
-                  "\"content\":\"hello\"}]}",
-                  on_chunk, response) == 503);
-        CHECK(streamed.find("generation_failed") !=
-              std::string::npos);
-        CHECK(streamed.find("[DONE]") != std::string::npos);
-        engine->fail = false;
-    }
-
     // Router core: a backend error answer to a streaming
     // request is not forwarded as an SSE head, and a backend
     // dying mid-stream produces an error chunk on the open
@@ -991,9 +788,9 @@ int main()
         RouterCore core(twoModelConfig(), backend, forwarder,
                         "");
         HttpRequest stream_req =
-            chatRequest("gemma-4-e4b-ov", "hello");
+            chatRequest("gemma-4-e4b", "hello");
         stream_req.body =
-            "{\"model\":\"gemma-4-e4b-ov\",\"stream\":true,"
+            "{\"model\":\"gemma-4-e4b\",\"stream\":true,"
             "\"messages\":[{\"role\":\"user\","
             "\"content\":\"hello\"}]}";
         std::string streamed;
@@ -1057,7 +854,7 @@ int main()
         // not a silent empty answer.
         forwarder.empty_body = true;
         auto r5 = core.handle(
-            chatRequest("gemma-4-e4b-ov", "hello"), nullptr,
+            chatRequest("gemma-4-e4b", "hello"), nullptr,
             nullptr);
         CHECK(r5.status == 502);
         CHECK(r5.body.find("backend_empty_response") !=

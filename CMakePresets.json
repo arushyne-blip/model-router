@@ -53,32 +53,6 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_CXX_COMPILER": "clang++"
       }
-    },
-    {
-      "name": "vs2019-openvino",
-      "displayName": "Visual Studio 2019 x64 + OpenVINO GenAI at C:/ai/openvino_genai",
-      "generator": "Visual Studio 16 2019",
-      "binaryDir": "${sourceDir}/build-vs2019-openvino",
-      "architecture": "x64",
-      "toolset": "v142",
-      "cacheVariables": {
-        "MODEL_ROUTER_OPENVINO": "ON",
-        "CMAKE_PREFIX_PATH": "C:/ai/openvino_genai/runtime/cmake",
-        "OpenVINOGenAI_DIR": "C:/ai/openvino_genai/runtime/cmake"
-      }
-    },
-    {
-      "name": "intel-openvino",
-      "displayName": "Intel icx-cl (NMake) + OpenVINO GenAI at C:/ai/openvino_genai",
-      "generator": "NMake Makefiles",
-      "binaryDir": "${sourceDir}/build-intel-openvino",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_CXX_COMPILER": "icx-cl",
-        "MODEL_ROUTER_OPENVINO": "ON",
-        "CMAKE_PREFIX_PATH": "C:/ai/openvino_genai/runtime/cmake",
-        "OpenVINOGenAI_DIR": "C:/ai/openvino_genai/runtime/cmake"
-      }
     }
   ],
   "buildPresets": [
@@ -107,15 +81,6 @@
     {
       "name": "linux-clang",
       "configurePreset": "linux-clang"
-    },
-    {
-      "name": "vs2019-openvino-release",
-      "configurePreset": "vs2019-openvino",
-      "configuration": "Release"
-    },
-    {
-      "name": "intel-openvino-release",
-      "configurePreset": "intel-openvino"
     }
   ],
   "testPresets": [
@@ -151,21 +116,6 @@
     {
       "name": "linux-clang",
       "configurePreset": "linux-clang",
-      "output": {
-        "outputOnFailure": true
-      }
-    },
-    {
-      "name": "vs2019-openvino-release",
-      "configurePreset": "vs2019-openvino",
-      "configuration": "Release",
-      "output": {
-        "outputOnFailure": true
-      }
-    },
-    {
-      "name": "intel-openvino-release",
-      "configurePreset": "intel-openvino",
       "output": {
         "outputOnFailure": true
       }

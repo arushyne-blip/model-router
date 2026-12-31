@@ -15,7 +15,7 @@ struct ChatMessage
 // Subset of an OpenAI-compatible chat completion request that this
 // project handles. Unknown fields are ignored on purpose; fields we
 // cannot honour (for example images while vision is omitted) are
-// reported as explicit errors by the backend instead of being
+// reported as explicit errors by the router instead of being
 // dropped silently.
 struct ChatRequest
 {
@@ -36,14 +36,6 @@ class OpenAiCodec
 public:
     bool parseChatRequest(const std::string& json, ChatRequest& request,
                           std::string& error) const;
-    std::string chatCompletionJson(const std::string& model,
-                                   const std::string& content,
-                                   const std::string& finish_reason) const;
-    std::string chatChunkJson(const std::string& model,
-                              const std::string& content,
-                              const std::string& finish_reason) const;
-    std::string modelsJson(const std::string& model) const;
-    std::string healthJson(bool loaded, const std::string& model) const;
     std::string errorJson(const std::string& message,
                           const std::string& type,
                           const std::string& code) const;

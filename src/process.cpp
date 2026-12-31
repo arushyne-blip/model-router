@@ -149,10 +149,12 @@ bool ProcessBackend::identityMatches(const ModelSpec& spec,
                                      std::string& reported) const
 {
     reported = "";
-    if (spec.backend != Backend::OpenVino &&
-        spec.backend != Backend::Ovms)
+    if (!spec.identity_check)
     {
-        return true; // llama.cpp/Maya report paths or other ids
+        // llama.cpp without --alias reports the model file
+        // path and Maya reports its own ids; only models
+        // that opt in are checked against their alias.
+        return true;
     }
     HttpClientResult result;
     bool ok = httpClientRequest("127.0.0.1", spec.port, "GET",

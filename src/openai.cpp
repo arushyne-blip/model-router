@@ -49,7 +49,7 @@ ChatMessage parseMessage(const Json& item)
     else if (content->type == Json::Type::Array)
     {
         // Content parts: keep text parts, flag image parts so the
-        // backend can refuse them explicitly while vision is off.
+        // router can refuse them explicitly while vision is off.
         for (const Json& part : content->items)
         {
             std::string type = stringField(part, "type");
@@ -150,50 +150,6 @@ ChatRequest OpenAiCodec::parseChatRequestInternal(
         request.stream = stream->boolean;
     }
     return request;
-}
-
-std::string OpenAiCodec::chatCompletionJson(
-    const std::string& model, const std::string& content,
-    const std::string& finish_reason) const
-{
-    return "{\"id\":\"chatcmpl-openvino\",\"object\":"
-           "\"chat.completion\",\"model\":" +
-           jsonEscape(model) +
-           ",\"choices\":[{\"index\":0,\"message\":{\"role\":"
-           "\"assistant\",\"content\":" +
-           jsonEscape(content) + "},\"finish_reason\":" +
-           jsonEscape(finish_reason) + "}]}";
-}
-
-std::string OpenAiCodec::chatChunkJson(
-    const std::string& model, const std::string& content,
-    const std::string& finish_reason) const
-{
-    std::string finish = "null";
-    if (!finish_reason.empty())
-    {
-        finish = jsonEscape(finish_reason);
-    }
-    return "{\"id\":\"chatcmpl-openvino\",\"object\":"
-           "\"chat.completion.chunk\",\"model\":" +
-           jsonEscape(model) +
-           ",\"choices\":[{\"index\":0,\"delta\":{\"content\":" +
-           jsonEscape(content) + "},\"finish_reason\":" + finish + "}]}";
-}
-
-std::string OpenAiCodec::modelsJson(const std::string& model) const
-{
-    return "{\"object\":\"list\",\"data\":[{\"id\":" + jsonEscape(model) +
-           ",\"object\":\"model\",\"owned_by\":\"model-router\"}]}";
-}
-
-std::string OpenAiCodec::healthJson(bool loaded,
-                                    const std::string& model) const
-{
-    return std::string("{\"status\":") +
-           (loaded ? "\"ok\"" : "\"not_loaded\"") +
-           ",\"backend\":\"openvino\",\"model\":" + jsonEscape(model) +
-           "}";
 }
 
 std::string OpenAiCodec::errorJson(const std::string& message,

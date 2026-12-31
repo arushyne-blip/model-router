@@ -1,7 +1,7 @@
 # model-router
 
-モデル名によってバックエンド（Project Maya / llama.cpp /
-OpenVINO）を切り替える、
+モデル名によってバックエンド（Project Maya / llama.cpp）を
+切り替える、
 OpenAI互換API向けのモデルルーターです。切り替えとあわせて、
 Addressable Recall Compaction（ARC）とcompactionを、バックエンドに
 よらない共通層としてルーター側で通す形を目指しています。
@@ -25,18 +25,10 @@ Addressable Recall Compaction（ARC）とcompactionを、バックエンドに
 - compactionと、最終ペイロード全体を見る送信前ガード
 - 秘密らしき内容の保存拒否
 - 認証（APIキー、任意・標準は無効）
-- OpenVINO Model Server（OVMS）をバックエンドにする形
-  （`backend = ovms`、`/v3` APIへ転送）
-- 予備のOpenVINO用OpenAI互換バックエンド
-  （`openvino-backend`。実エンジンは
-  `MODEL_ROUTER_OPENVINO=ON` のときだけ）
 - 設定ファイルの読み込み
 
 SQLite保存はまだ差し替え口（インターフェース）だけです。
 ARCは現在メモリ保存で、ルーターを再起動すると消えます。
-OpenVINO側は公式のOpenVINO Model Server（OVMS）を
-バックエンドにする形が本命で、自前バックエンドは予備です
-（[docs/OPENVINO.md](docs/OPENVINO.md)）。
 
 仕様案は [docs/SPEC.md](docs/SPEC.md)、コーディングスタイルは
 [docs/CODING-STYLE.md](docs/CODING-STYLE.md)、設定例は
@@ -52,7 +44,7 @@ OpenVINO側は公式のOpenVINO Model Server（OVMS）を
 ### モデル名で切り替え
 
 入口はOpenAI互換の `/v1/chat/completions` を想定し、リクエストの
-モデル名でMaya側、llama.cpp側、OpenVINO側へ振り分けます。ルーター自体は
+モデル名でMaya側、llama.cpp側へ振り分けます。ルーター自体は
 推論せず、起動・停止・健康確認・転送だけを担います。
 
 切り替えの考え方は、Jetsonで動いているルーターと同じです。
@@ -142,70 +134,22 @@ FTS5 trigramは、SQLiteの全文検索で本文を3文字ずつ重ねて
 本文で続けるかを設定で選べる形にします。必要なモデルだけ
 `vision = true` で個別に有効化できます。
 
-### OpenVINOバックエンド（小さいモデル用）
+### llama.cppバックエンド（小さいモデル用）
 
-大きなモデルはMayaが本命で、OpenVINOはVRAMに載る小さい
-モデル用の補助です。本命は公式のOpenVINO Model Server
-（OVMS、GitHub `openvinotoolkit/model_server` のWindows
-バイナリパッケージ）をバックエンドにする形です。
-Gemma 4のchat templateは隣接文字列リテラル
-（`raise_exception("..." "...")`）を含み、GenAIのC++
-Jinjaパーサが259行目付近で拒否しますが、OVMSは
-埋め込みPythonのJinja2で描画します。OVMSのAPIは
-`/v3/chat/completions`・`/v3/models` なので、設定で
-`forward_path` / `models_path` を `/v3` にします
-（ルーター入口は `/v1` のまま）。E4Bと12Bは同じ
-8084番で排他に入れ、切り替えはルーターが担います。
-配置は `C:\ai\ovms\ovms.exe` と
-`C:\ai\models\gemma-4-*-int4-ov\` です。詳しくは
-[docs/OPENVINO.md](docs/OPENVINO.md) を見てください。
-
-以下は予備の自前 `openvino-backend` の説明です。
-Gemma 4をOpenVINO IR形式に変換したフォルダを使い、
-OpenAI互換の `/v1/chat/completions`（stream対応）、
-`/v1/models`、`/health` を出します。画像解析は
-オミットし、画像入りは明示エラーにします。
-
-既定はOpenVINO GenAIなしでビルドされ、スタブエンジンが
-理由を出して止まります（「built without OpenVINO GenAI; rebuild with -DMODEL_ROUTER_OPENVINO=ON」と
-出るのはこの形です）。実エンジンには追加でOpenVINO GenAIの
-C++パッケージ（アーカイブ版。OpenVINO RuntimeとTokenizersを
-含みます）が要ります。pip版だけではC++ビルドには使えません。
-
-配置は `C:\ai` を基準に次の形です。アーカイブを展開し、
-余分な入れ子フォルダを作らず、`setupvars.bat` が直下に
-来るようにしてください。
-
-```
-C:\ai\openvino_genai\setupvars.bat
-C:\ai\openvino_genai\runtime\cmake\OpenVINOGenAIConfig.cmake
-C:\ai\openvino_genai\runtime\bin\intel64\Release\*.dll
-C:\ai\model-router.exe
-C:\ai\openvino-backend.exe
-C:\ai\model-router.ini
-C:\ai\models\gemma-4-12b-int4-ov\   （モデルファイル一式）
-```
-
-その後は専用バッチを実行するだけです。バッチが
-`setupvars.bat` を読み込み、`-DMODEL_ROUTER_OPENVINO=ON` と
-`-DCMAKE_PREFIX_PATH=C:\ai\openvino_genai\runtime\cmake` を
-CMakeへ渡します（パスを渡さないとCMakeはパッケージを
-見つけられません）。
-
-```
-scripts\build-vs2019-openvino.bat
-rem 別の場所に置いた場合:
-scripts\build-vs2019-openvino.bat D:\path\to\openvino_genai
-```
-
-成果物は `build-vs2019-openvino\Release\model-router.exe` と
-`build-vs2019-openvino\Release\openvino-backend.exe` で、
-`C:\ai` へ写して使います。実行時もDLLが要るため、
-`C:\ai\model-router.exe` を起動するコマンドプロンプトで先に
-`call C:\ai\openvino_genai\setupvars.bat` を実行するか、
-`C:\ai\openvino_genai\runtime\bin\intel64\Release` をPATHへ
-追加してください。詳しくは
-[docs/OPENVINO.md](docs/OPENVINO.md) を見てください。
+大きなモデルはMayaが本命で、VRAMに載る小さいモデルは
+llama.cpp（Intel ArcではSYCLバックエンド想定）で動かします。
+Gemma 4 E4Bと12Bは同じ8084番で排他に入れ、切り替えは
+ルーターが担います。モデルはGGUF形式のファイルを使い、
+mmprojを渡さないため画像解析はオミットされます
+（`vision = false`、画像入りは明示エラー）。
+`--alias` でモデル名をそろえ、`identity_check = true` と
+合わせて、同じポートで別のモデルが既に動いている場合は
+黙って転送せず明示エラーにします。配置は
+`C:\ai\llama.cpp\llama-server.exe` と
+`C:\ai\models\gemma-4-e4b.gguf` /
+`C:\ai\models\gemma-4-12b.gguf` です。詳しくは
+[config/intel-b580.example.ini](config/intel-b580.example.ini)
+を見てください。
 
 ### 認証（任意・標準は無効）
 
@@ -225,9 +169,9 @@ Windowsで `C:\ai` に置く場合の配置は次の形です。
 ```
 C:\ai\model-router.exe
 C:\ai\model-router.ini
-C:\ai\ovms\ovms.exe               （OVMS一式、pythonも残す）
-C:\ai\models\gemma-4-e4b-int4-ov\   （モデルファイル一式）
-C:\ai\models\gemma-4-12b-int4-ov\   （モデルファイル一式）
+C:\ai\llama.cpp\llama-server.exe  （SYCL版、DLL一式も一緒に）
+C:\ai\models\gemma-4-e4b.gguf
+C:\ai\models\gemma-4-12b.gguf
 C:\ai\logs\                        （バックエンドのログ）
 ```
 
@@ -255,7 +199,7 @@ Gemma 4 E4Bと12Bのような排他モデルは、同じポート
 （タイトル生成等）に違う排他モデルを指定すると、往復の
 たびに切り替えが起きるので、補助用も同じモデルに
 そろえるのが無難です。条件は、`[model:...]` の名前、commandの
-`--model-id`、`port` とcommandの `--port` をそろえることです。
+`--alias`、`port` とcommandの `--port` をそろえることです。
 同じポートで別のモデルが既に動いている場合は、黙って
 転送せず明示エラーにします。
 
@@ -278,22 +222,19 @@ flushするので、プロセスが落ちても直前まで残ります。
   いません。ルーターが止まっている・落ちた・起動して
   いない状態です（バックエンドだけが落ちてもルーターは
   残り、502/503を返します）。`logs\router.log` の末尾で
-  停止理由を確認し、`call C:\ai\openvino_genai\setupvars.bat`
-  の後にルーターを起動し直してください
+  停止理由を確認してから、ルーターを起動し直してください
 - GPUは動いたのに出力が出ない: 生成が空、ストリームが
   `[DONE]` なしで終わった、バックエンドが生成中に落ちた、
   のいずれも黙って空にはせず、エラーchunk
   （`generation_empty` / `backend_unreachable`）を返します。
-  `logs\<モデル名>.log` の `generate start` の後に
-  `generate done` / `generate failed` があるか、終了コードの
-  記録があるかを見てください
+  `logs\<モデル名>.log` の末尾と終了コードの記録を
+  見てください
 
 ## 設定
 
 INI風の単純な形式で、外部ライブラリは不要です。モデルごとに
-id、backend（maya / llama / openvino / external）、command、port、
-model_dirとov_device（openvino用）、
-health_path、ctx、arc_budget、arc_threshold、peak_vram_gb、
+id、backend（maya / llama / external）、command、port、
+health_path、identity_check、ctx、arc_budget、arc_threshold、peak_vram_gb、
 peak_ram_gb、vision、warmup_tokens、coexist（同居可モデル）を
 書きます。入口は `[router]` に host、port（既定8090）、
 startup_timeout_sec、stop_timeout_sec、log_dirを書きます。
@@ -309,8 +250,8 @@ Intel B580用は、Mayaを `START-MAYA.bat --backend intel
 --host 127.0.0.1 --port 8080` で起動し、初回セットアップで
 `--context 65536 --no-vision` を保存する形を記載しています。
 Mayaの健康確認パスと停止方法は未確認のため、設定例に明記しています。
-OpenVINO用はOVMSをバックエンドにし、
-`gemma-4-e4b-ov` と `gemma-4-12b-ov` が同じ8084番で
+小さいモデルはllama.cppをバックエンドにし、
+`gemma-4-e4b` と `gemma-4-12b` が同じ8084番で
 排他に入っています（ポート変更は不要です）。
 
 ## ビルド
@@ -340,12 +281,8 @@ ctest --test-dir build-vs2019 -C Release --output-on-failure
 ```
 
 成果物は `build-vs2019\Release\model-router.exe` です。
-OpenVINO実エンジン付きでビルドする場合は、上の配置の上で
-`scripts\build-vs2019-openvino.bat` を使います（成果物は
-`build-vs2019-openvino\Release\`）。既存バッチへ直接
-`scripts\build-vs2019.bat -DMODEL_ROUTER_OPENVINO=ON -DCMAKE_PREFIX_PATH=C:\ai\openvino_genai\runtime\cmake`
-と渡す形も使えます。詳しくは
-[docs/BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md) を見てください。
+詳しくは [docs/BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md) を
+見てください。
 
 ### Windows: Intelコンパイラ（oneAPI DPC++/C++、icx-cl）
 
@@ -364,12 +301,8 @@ cmake --build build-intel
 ctest --test-dir build-intel --output-on-failure
 ```
 
-IntelコンパイラでOpenVINO実エンジン付きにする場合は
-`scripts\build-intel-openvino.bat` を使います。
-CMakeプリセット `vs2019-x64`、`intel-nmake`、
-`vs2019-openvino`、`intel-openvino` もあります
-（CMake 3.21以降。OpenVINO用プリセットは
-`C:\ai\openvino_genai` 配置を前提にしています）。
+CMakeプリセット `vs2019-x64`、`intel-nmake` もあります
+（CMake 3.21以降）。
 
 なお、実物のVisual Studio 2019とIntelコンパイラでのビルドは
 まだ未確認です。対象機で最初に試すときは、どちらか1つだけを
@@ -421,10 +354,8 @@ CMakeプリセット `linux-gcc`、`linux-gcc-debug`、`linux-clang` もあり�
   （認証は一応付けられる形で、標準は無効です）
 - 実物のVisual Studio 2019とIntelコンパイラでのビルド
 - Mayaの健康確認パスと停止方法（実機確認が要ります）
-- OVMS（Windowsパッケージ）のB580実機での起動、
-  Gemma 4 E4B/12Bの読み込みと「hello」応答、
-  pipeline_type（VLM / VLM_CB / AUTO）の実測
-- 予備のOpenVINO GenAI実エンジンのB580実機ビルドと実行
+- llama.cpp SYCL版のB580実機での起動、Gemma 4 E4B/12B
+  （GGUF）の読み込みと「hello」応答、速度と実測ピーク
 - ARCのSQLite保存（現在はメモリ保存で、再起動で消えます）
 
 個人利用・LAN内の範囲で使う前提です。その範囲を超える場合は、
