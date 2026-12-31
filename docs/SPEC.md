@@ -177,7 +177,7 @@ Pi側の記録帳ARCは改良不要。対象はルーター側のみ。
 ## 7. 設定ファイル
 
 INI風の単純な形式（外部ライブラリ不要）。モデルごとに:
-id、backend（maya/llama/external）、command、port、
+id、backend（maya/llama/external）、command、working_dir、port、
 health_path、identity_check、
 ctx、arc_budget、arc_threshold、peak_vram_gb、peak_ram_gb、
 vision、warmup_tokens、coexist（同居可モデル）。
@@ -187,9 +187,17 @@ vision、warmup_tokens、coexist（同居可モデル）。
 config/jetson.example.ini（Jetson、統合メモリ・Forge同居）、
 config/intel-b580.example.ini（B580、Maya設定入り）。
 実コマンド・実パス・鍵は公開リポジトリに入れない。
-MayaはWindowsで `START-MAYA.bat --backend intel --host 127.0.0.1
---port 8080`、初回セットアップで `--context` / `--no-vision` を保存する
-形をドキュメントで確認済み。健康確認パス（/v1/models候補）と
+MayaはWindowsで `C:\ai\maya\START-MAYA.bat --backend intel
+--host 127.0.0.1 --port 8080`、初回セットアップで `--context` /
+`--no-vision` を保存する形をドキュメントで確認済み。
+バッチファイルは自分のフォルダをカレントフォルダとして
+起動しないと失敗するため、バックエンド起動時は
+`working_dir`（明示が優先。無ければフォルダ付きで書いた
+`.bat` / `.cmd` のフォルダを導出）で子プロセスの
+カレントフォルダを変える。どちらも無い場合はルーターの
+カレントフォルダを引き継ぐ（llama.cppの相対モデルパス用）。
+相対commandパスはルーターのフォルダ基準で解決してから
+起動し、存在しない `working_dir` は明示エラーにする。健康確認パス（/v1/models候補）と
 プロセス終了での停止可否は未確認として設定例に明記した。
 
 ## 8. 未決事項（決める）

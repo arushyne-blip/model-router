@@ -228,7 +228,12 @@ void printTable(const router::Config& cfg)
                   << " port=" << m.port << " ctx=" << m.ctx
                   << " vision=" << (m.vision ? "on" : "off")
                   << " peak_vram=" << m.peak_vram_gb
-                  << " peak_ram=" << m.peak_ram_gb << "\n";
+                  << " peak_ram=" << m.peak_ram_gb
+                  << " working_dir="
+                  << (router::backendWorkingDir(m).empty()
+                          ? std::string("(router cwd)")
+                          : router::backendWorkingDir(m))
+                  << "\n";
         if (m.peak_vram_gb == 0 && m.peak_ram_gb == 0)
         {
             std::cout << "  warning: peak uncalibrated\n";

@@ -2,6 +2,7 @@
 #include "router/compactor.hpp"
 #include "router/config.hpp"
 #include "router/openai.hpp"
+#include "router/process.hpp"
 #include "router/json.hpp"
 #include "router/router_server.hpp"
 #include "router/switcher.hpp"
@@ -419,6 +420,56 @@ int main()
         CHECK(!parser.parse(
             "[model:x]\nbackend=nope\nport=8084\n",
             unknown, error));
+    }
+
+
+    // Working directory: batch launchers (START-MAYA.bat)
+    // resolve their own files from the current directory,
+    // so inheriting the router's directory breaks them.
+    {
+        ConfigParser parser;
+        Config cfg;
+        std::string error;
+        bool ok = parser.parse(
+            "[model:Qwen4-35B-A3B]\nbackend=maya\n"
+            "command=C:\\ai\\maya\\START-MAYA.bat "
+            "--backend intel --port 8080\n"
+            "working_dir=C:\\ai\\maya\nport=8080\n",
+            cfg, error);
+        CHECK(ok);
+        CHECK(cfg.models[0].working_dir == "C:\\ai\\maya");
+        CHECK(backendWorkingDir(cfg.models[0]) ==
+              "C:\\ai\\maya");
+
+        // Without working_dir, a .bat/.cmd command with a
+        // directory part derives its own folder.
+        ModelSpec bat;
+        bat.command =
+            "C:\\ai\\maya\\START-MAYA.bat --backend intel";
+        CHECK(backendWorkingDir(bat) == "C:\\ai\\maya");
+        bat.command = ".\\maya\\START-MAYA.CMD --backend intel";
+        CHECK(backendWorkingDir(bat) == ".\\maya");
+        bat.command =
+            "\"C:\\ai\\my maya\\START-MAYA.bat\" --backend intel";
+        CHECK(backendWorkingDir(bat) == "C:\\ai\\my maya");
+        bat.command = "C:\\START-MAYA.bat";
+        CHECK(backendWorkingDir(bat) == "C:\\");
+
+        // Explicit working_dir wins over derivation, and a
+        // bare batch name has nothing to derive from.
+        bat.working_dir = "D:\\elsewhere";
+        CHECK(backendWorkingDir(bat) == "D:\\elsewhere");
+        bat.working_dir = "";
+        bat.command = "START-MAYA.bat --backend intel";
+        CHECK(backendWorkingDir(bat).empty());
+
+        // llama.cpp keeps the router's directory: its
+        // examples use relative model paths from there.
+        ModelSpec llama;
+        llama.command =
+            ".\\llama.cpp\\llama-server.exe "
+            "-m models\\gemma-4-12b.gguf --port 8084";
+        CHECK(backendWorkingDir(llama).empty());
     }
 
 

@@ -184,6 +184,10 @@ Config ConfigParser::parseInternal(const std::string& text) const
         {
             cur->command = v;
         }
+        else if (k == "working_dir")
+        {
+            cur->working_dir = v;
+        }
         else if (k == "port")
         {
             cur->port = std::stoi(v);

@@ -18,6 +18,18 @@ struct ModelSpec
     std::string id;
     Backend backend = Backend::LlamaCpp;
     std::string command;        // supplied by config; never guessed here
+    // Working directory for the backend process. Batch
+    // launchers such as START-MAYA.bat commonly resolve
+    // their own files relative to the current directory, so
+    // inheriting the router's directory (for example C:\ai)
+    // makes them fail. Empty means: derive it from the
+    // command when the command is a .bat/.cmd file given
+    // with a directory part (C:\ai\maya\START-MAYA.bat runs
+    // in C:\ai\maya); otherwise inherit the router's
+    // directory, which llama.cpp examples rely on for
+    // relative model paths. A relative working_dir is
+    // resolved from the router's directory.
+    std::string working_dir;
     int port = 0;
     std::string health_path = "/health";
     // Chat endpoint on the backend itself. Maya and llama.cpp

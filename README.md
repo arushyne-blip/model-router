@@ -233,7 +233,7 @@ flushするので、プロセスが落ちても直前まで残ります。
 ## 設定
 
 INI風の単純な形式で、外部ライブラリは不要です。モデルごとに
-id、backend（maya / llama / external）、command、port、
+id、backend（maya / llama / external）、command、working_dir、port、
 health_path、identity_check、ctx、arc_budget、arc_threshold、peak_vram_gb、
 peak_ram_gb、vision、warmup_tokens、coexist（同居可モデル）を
 書きます。入口は `[router]` に host、port（既定8090）、
@@ -246,9 +246,18 @@ startup_timeout_sec、stop_timeout_sec、log_dirを書きます。
 
 Jetson用は統合メモリ32GBに一本化し、大きなLLM（Qwen / Muse）は
 Forgeと同居せず、小さいモデル（gemma等）はForgeと同居する形です。
-Intel B580用は、Mayaを `START-MAYA.bat --backend intel
+Intel B580用は、Mayaを `C:\ai\maya\START-MAYA.bat --backend intel
 --host 127.0.0.1 --port 8080` で起動し、初回セットアップで
 `--context 65536 --no-vision` を保存する形を記載しています。
+バッチファイルは自分のフォルダをカレントフォルダとして
+起動しないと失敗するため、Mayaには
+`working_dir = C:\ai\maya` を書きます（実際のMayaフォルダに
+合わせてください）。`working_dir` を書かない場合も、
+commandにフォルダ付きで書いた `.bat` / `.cmd` はその
+フォルダで起動します。それ以外はルーターのカレント
+フォルダを引き継ぎます（llama.cppの相対モデルパス用）。
+存在しない `working_dir` は黙って進めず、明示エラーに
+なります。起動ログと `--check` にも `working_dir` が出ます。
 Mayaの健康確認パスと停止方法は未確認のため、設定例に明記しています。
 小さいモデルはllama.cppをバックエンドにし、
 `gemma-4-e4b` と `gemma-4-12b` が同じ8084番で

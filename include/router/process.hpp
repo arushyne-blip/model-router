@@ -7,6 +7,14 @@
 namespace router
 {
 
+// Working directory the backend process will start in.
+// spec.working_dir wins when set. Otherwise, a .bat/.cmd
+// command given with a directory part runs in that
+// directory (START-MAYA.bat expects its own folder);
+// anything else returns "" and inherits the router's
+// directory. Exposed for tests and --check output.
+std::string backendWorkingDir(const ModelSpec& spec);
+
 // BackendProcess implementation: starts the config command as a
 // child process (cmd.exe /C on Windows so .bat launchers work,
 // /bin/sh -c on Linux), waits for its health endpoint, and stops
