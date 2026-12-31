@@ -10,6 +10,7 @@ enum class Backend
 {
     Maya,
     LlamaCpp,
+    OpenVino,
     External
 };
 
@@ -18,6 +19,8 @@ struct ModelSpec
     std::string id;
     Backend backend = Backend::LlamaCpp;
     std::string command;        // supplied by config; never guessed here
+    std::string model_dir;      // OpenVINO IR model folder (openvino)
+    std::string ov_device = "GPU"; // OpenVINO device name (openvino)
     int port = 0;
     std::string health_path = "/health";
     int ctx = 65536;            // physical context

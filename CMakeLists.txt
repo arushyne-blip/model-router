@@ -45,7 +45,10 @@ add_library(router-core
   src/switcher.cpp
   src/arc.cpp
   src/compactor.cpp
-  src/config.cpp)
+  src/config.cpp
+  src/openai.cpp
+  src/openvino_backend.cpp
+  src/openvino_engine.cpp)
 target_include_directories(router-core PUBLIC include)
 # Threads are std::thread when introduced; link the platform support
 # library through CMake instead of using platform thread APIs.
@@ -81,8 +84,34 @@ else()
                  "building without SQLite (scan fallback)")
 endif()
 
+# Optional OpenVINO GenAI engine. OFF by default: the OpenAI-
+# compatible backend then builds with a stub engine that reports
+# why it cannot load, and no model file is needed. Turn ON on the
+# B580 machine after installing the OpenVINO GenAI C++ package and
+# running its setupvars script (or setting CMAKE_PREFIX_PATH):
+#   cmake -S . -B build -DMODEL_ROUTER_OPENVINO=ON
+option(MODEL_ROUTER_OPENVINO
+       "Build the real OpenVINO GenAI engine" OFF)
+if(MODEL_ROUTER_OPENVINO)
+  find_package(OpenVINOGenAI REQUIRED CONFIG)
+  target_compile_definitions(router-core PUBLIC
+    MODEL_ROUTER_HAVE_OPENVINO=1)
+  target_link_libraries(router-core PUBLIC openvino::genai)
+  message(STATUS "OpenVINO GenAI: real engine enabled")
+else()
+  message(STATUS "OpenVINO GenAI: stub engine "
+                 "(set MODEL_ROUTER_OPENVINO=ON on the target)")
+endif()
+
 add_executable(model-router src/main.cpp)
 target_link_libraries(model-router PRIVATE router-core)
+
+# OpenAI-compatible backend process for one small OpenVINO model.
+add_executable(openvino-backend src/openvino_main.cpp)
+target_link_libraries(openvino-backend PRIVATE router-core)
+if(WIN32)
+  target_link_libraries(openvino-backend PRIVATE ws2_32)
+endif()
 
 enable_testing()
 add_executable(test-router tests/test_router.cpp)

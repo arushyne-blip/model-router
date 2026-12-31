@@ -1,9 +1,12 @@
 #include "router/arc.hpp"
 #include "router/compactor.hpp"
 #include "router/config.hpp"
+#include "router/openai.hpp"
+#include "router/openvino_backend.hpp"
 #include "router/switcher.hpp"
 #include <iostream>
 #include <string>
+#include <memory>
 #include <vector>
 
 using namespace router;
@@ -34,6 +37,61 @@ static ModelSpec spec(const std::string& id, Backend b, double vram,
     m.peak_ram_gb = ram;
     return m;
 }
+
+
+// Fake engine: verifies the OpenAI-compatible surface without
+// OpenVINO GenAI or any model file.
+class FakeEngine : public TextEngine
+{
+public:
+    bool load(const std::string& model_dir, const std::string& device,
+              std::string& error) override
+    {
+        if (model_dir.empty() || device.empty())
+        {
+            error = "model_dir and device are required";
+            return false;
+        }
+        loaded_ = true;
+        error.clear();
+        return true;
+    }
+
+    bool loaded() const override
+    {
+        return loaded_;
+    }
+
+    GenerationResult generate(
+        const std::vector<ChatMessage>& messages,
+        const GenerationParams& params,
+        const std::function<bool(const std::string&)>& on_token) override
+    {
+        GenerationResult result;
+        if (!loaded_)
+        {
+            result.error = "model is not loaded";
+            return result;
+        }
+        result.text = "echo:" + messages.back().content;
+        if (params.max_new_tokens > 0 &&
+            static_cast<int>(result.text.size()) > params.max_new_tokens)
+        {
+            result.text.resize(
+                static_cast<size_t>(params.max_new_tokens));
+            result.finish_reason = "length";
+        }
+        if (on_token)
+        {
+            on_token(result.text);
+        }
+        result.ok = true;
+        return result;
+    }
+
+private:
+    bool loaded_ = false;
+};
 
 int main()
 {
@@ -187,6 +245,85 @@ int main()
         CHECK(!authorize(cfg, "wrong", "test-key"));
         CHECK(!authorize(cfg, "", "test-key"));
         CHECK(!authorize(cfg, "test-key", ""));
+    }
+
+
+    // OpenVINO backend: OpenAI-compatible surface with a fake engine
+    {
+        OpenVinoBackend backend(
+            "gemma4-ov",
+            std::unique_ptr<TextEngine>(new FakeEngine()));
+        std::string response;
+        CHECK(backend.handleHealth(response) == 503);
+        CHECK(backend.handleChat(
+                  "{\"model\":\"gemma4-ov\",\"messages\":"
+                  "[{\"role\":\"user\",\"content\":\"hi\"}]}",
+                  response) == 503);
+        std::string error;
+        CHECK(backend.load("<model-dir>", "GPU", error));
+        CHECK(backend.handleHealth(response) == 200);
+        CHECK(backend.handleModels(response) == 200);
+        CHECK(response.find("gemma4-ov") != std::string::npos);
+        CHECK(backend.handleChat(
+                  "{\"model\":\"gemma4-ov\",\"messages\":"
+                  "[{\"role\":\"system\",\"content\":\"s\"},"
+                  "{\"role\":\"user\",\"content\":\"hello\"}]}",
+                  response) == 200);
+        CHECK(response.find("echo:hello") != std::string::npos);
+        CHECK(response.find("chat.completion") != std::string::npos);
+        // Wrong model, bad JSON, image while vision is omitted
+        CHECK(backend.handleChat(
+                  "{\"model\":\"other\",\"messages\":"
+                  "[{\"role\":\"user\",\"content\":\"hi\"}]}",
+                  response) == 404);
+        CHECK(backend.handleChat("not json", response) == 400);
+        CHECK(backend.handleChat(
+                  "{\"model\":\"gemma4-ov\",\"messages\":"
+                  "[{\"role\":\"user\",\"content\":"
+                  "[{\"type\":\"text\",\"text\":\"look\"},"
+                  "{\"type\":\"image_url\",\"image_url\":"
+                  "{\"url\":\"x\"}}]}]}",
+                  response) == 400);
+        CHECK(response.find("vision_omitted") != std::string::npos);
+        // Streaming chunks end with [DONE]
+        std::string streamed;
+        auto on_chunk = [&streamed](const std::string& chunk)
+        {
+            streamed += chunk;
+            return true;
+        };
+        CHECK(backend.handleChatStream(
+                  "{\"model\":\"gemma4-ov\",\"stream\":true,"
+                  "\"messages\":[{\"role\":\"user\","
+                  "\"content\":\"hi\"}]}",
+                  on_chunk, response) == 200);
+        CHECK(streamed.find("echo:hi") != std::string::npos);
+        CHECK(streamed.find("[DONE]") != std::string::npos);
+        // Stub engine (built without OpenVINO GenAI) refuses clearly.
+        // Skipped when the real engine is compiled in.
+#if !defined(MODEL_ROUTER_HAVE_OPENVINO)
+        std::unique_ptr<TextEngine> stub = makeOpenVinoEngine();
+        std::string stub_error;
+        CHECK(!stub->load("<model-dir>", "GPU", stub_error));
+        CHECK(stub_error.find("MODEL_ROUTER_OPENVINO") !=
+              std::string::npos);
+#endif
+    }
+
+    // Config: openvino backend keys
+    {
+        ConfigParser parser;
+        Config cfg;
+        std::string error;
+        bool ok = parser.parse(
+            "[model:gemma4-ov]\nbackend=openvino\nport=8084\n"
+            "model_dir=<model-dir>\nov_device=GPU\nvision=false\n",
+            cfg, error);
+        CHECK(ok);
+        CHECK(cfg.models.size() == 1);
+        CHECK(cfg.models[0].backend == Backend::OpenVino);
+        CHECK(cfg.models[0].ov_device == "GPU");
+        CHECK(cfg.models[0].model_dir == "<model-dir>");
     }
 
     std::cout << passed << "/" << total << " passed\n";

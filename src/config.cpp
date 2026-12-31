@@ -140,6 +140,10 @@ Config ConfigParser::parseInternal(const std::string& text) const
             {
                 cur->backend = Backend::LlamaCpp;
             }
+            else if (v == "openvino")
+            {
+                cur->backend = Backend::OpenVino;
+            }
             else if (v == "external")
             {
                 cur->backend = Backend::External;
@@ -152,6 +156,14 @@ Config ConfigParser::parseInternal(const std::string& text) const
         else if (k == "command")
         {
             cur->command = v;
+        }
+        else if (k == "model_dir")
+        {
+            cur->model_dir = v;
+        }
+        else if (k == "ov_device")
+        {
+            cur->ov_device = v;
         }
         else if (k == "port")
         {

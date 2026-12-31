@@ -1,6 +1,7 @@
 # model-router（C++骨格）
 
-モデル名によってバックエンド（Project Maya / llama.cpp）を切り替える、
+モデル名によってバックエンド（Project Maya / llama.cpp /
+OpenVINO）を切り替える、
 OpenAI互換API向けのモデルルーターです。切り替えとあわせて、
 Addressable Recall Compaction（ARC）とcompactionを、バックエンドに
 よらない共通層としてルーター側で通す形を目指しています。
@@ -19,11 +20,15 @@ Addressable Recall Compaction（ARC）とcompactionを、バックエンドに
 - compactionと、最終ペイロード全体を見る送信前ガード
 - 秘密らしき内容の保存拒否
 - 認証（APIキー、任意・標準は無効）
+- OpenVINO用OpenAI互換バックエンド（`openvino-backend`。
+  実エンジンは `MODEL_ROUTER_OPENVINO=ON` のときだけ）
 - 設定ファイルの読み込み
 
-HTTPサーバー、バックエンドプロセスの起動・停止、SQLite保存は
-差し替え口（インターフェース）だけを用意した段階です。対象機で
-実際の起動コマンドを確認してから実装します。
+ルーター本体のHTTPサーバー、バックエンドプロセスの起動・停止、
+SQLite保存は差し替え口（インターフェース）だけを用意した段階
+です。OpenVINOバックエンドだけは、単一モデル専用の
+OpenAI互換プロセスとして先に用意しています
+（[docs/OPENVINO.md](docs/OPENVINO.md)）。
 
 仕様案は [docs/SPEC.md](docs/SPEC.md)、コーディングスタイルは
 [docs/CODING-STYLE.md](docs/CODING-STYLE.md)、設定例は
@@ -39,7 +44,7 @@ HTTPサーバー、バックエンドプロセスの起動・停止、SQLite保�
 ### モデル名で切り替え
 
 入口はOpenAI互換の `/v1/chat/completions` を想定し、リクエストの
-モデル名でMaya側とllama.cpp側へ振り分けます。ルーター自体は
+モデル名でMaya側、llama.cpp側、OpenVINO側へ振り分けます。ルーター自体は
 推論せず、起動・停止・健康確認・転送だけを担います。
 
 切り替えの考え方は、Jetsonで動いているルーターと同じです。
@@ -108,6 +113,20 @@ FTS5 trigramは、SQLiteの全文検索で本文を3文字ずつ重ねて
 本文で続けるかを設定で選べる形にします。必要なモデルだけ
 `vision = true` で個別に有効化できます。
 
+### OpenVINOバックエンド（小さいモデル用）
+
+大きなモデルはMayaが本命で、OpenVINOはVRAMに載る小さい
+モデル用の補助です。Gemma 4をOpenVINO IR形式に変換した
+フォルダを使い、`openvino-backend` がOpenAI互換の
+`/v1/chat/completions`（stream対応）、`/v1/models`、
+`/health` を出します。画像解析はオミットし、画像入りは
+明示エラーにします。
+
+既定はOpenVINO GenAIなしでビルドされ、スタブエンジンが
+理由を出して止まります。実エンジンは対象機で
+`-DMODEL_ROUTER_OPENVINO=ON` として有効化します。詳しくは
+[docs/OPENVINO.md](docs/OPENVINO.md) を見てください。
+
 ### 認証（任意・標準は無効）
 
 認証は一応付けられる形にしますが、標準は無効です
@@ -121,7 +140,8 @@ FTS5 trigramは、SQLiteの全文検索で本文を3文字ずつ重ねて
 ## 設定
 
 INI風の単純な形式で、外部ライブラリは不要です。モデルごとに
-id、backend（maya / llama / external）、command、port、
+id、backend（maya / llama / openvino / external）、command、port、
+model_dirとov_device（openvino用）、
 health_path、ctx、arc_budget、arc_threshold、peak_vram_gb、
 peak_ram_gb、vision、warmup_tokens、coexist（同居可モデル）を
 書きます。認証は `[auth]` に `enabled`（標準 `false`）と
@@ -136,6 +156,7 @@ Intel B580用は、Mayaを `START-MAYA.bat --backend intel
 --host 127.0.0.1 --port 8080` で起動し、初回セットアップで
 `--context 65536 --no-vision` を保存する形を記載しています。
 Mayaの健康確認パスと停止方法は未確認のため、設定例に明記しています。
+OpenVINO用は `gemma4-e4b-ov`（8084番）も入っています。
 
 ## ビルド
 
@@ -241,6 +262,8 @@ SQLite（`third_party/sqlite3/` にソースがあればビルド）、
   （認証は一応付けられる形で、標準は無効です）
 - 実物のVisual Studio 2019とIntelコンパイラでのビルド
 - Mayaの健康確認パスと停止方法（実機確認が要ります）
+- OpenVINO GenAI実エンジンのB580実機ビルドと実行、
+  Gemma 4変換済みモデルの対応と実測
 
 個人利用・LAN内の範囲で使う前提です。その範囲を超える場合は、
 認証の有効化だけでなく、公開方法そのものを別途検証してください。

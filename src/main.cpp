@@ -57,6 +57,10 @@ const char* backendName(router::Backend backend)
     {
         return "llama";
     }
+    else if (backend == router::Backend::OpenVino)
+    {
+        return "openvino";
+    }
     else
     {
         return "external";

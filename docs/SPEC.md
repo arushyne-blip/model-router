@@ -1,4 +1,4 @@
-# 仕様案: C++モデルルーター（Maya / llama.cpp切り替え）
+# 仕様案: C++モデルルーター（Maya / llama.cpp / OpenVINO切り替え）
 
 2026-12-31 準備版。一緒に決めるための案であり、確定仕様ではない。
 公開は本人の確認後。公開範囲はコード・設定例・README・ライセンスのみ。
@@ -7,7 +7,7 @@
 ## 1. 目的
 
 Intel Arc B580（VRAM 12GB、RAM 48GB、Windows 11）で、モデル名によって
-Project Maya と llama.cpp を切り替える。Jetsonで動いているルーターと
+Project Maya、llama.cpp、OpenVINOを切り替える。Jetsonで動いているルーターと
 同じ考え方を、C++で汎用化する。うまくいったらGitHubに上げる。
 
 Jetsonとの違い: Jetsonは統合メモリ32GBでForgeと大きなLLMの譲り合いが
@@ -28,11 +28,11 @@ VS Code / Copilot / CLI
 |  切り替え調停（予算入場制限・生成中保護・pending）          |
 |  監査ログ（本文・クエリ・秘密なし）                          |
 +-----------+------------------------------+------------------+
-            |                              |
-     Mayaバックエンド                llama.cppバックエンド
-     (Qwen4-35B-A3B等、              (gemma4:12b等、
-      VRAMに載らない分は              VRAM/RAMに載るモデル、
-      RAM/SSDへ逃がす)               KV q4_0/q8_0、dio等)
+            |                 |            |
+     Mayaバックエンド   llama.cpp     OpenVINOバックエンド
+     (Qwen4-35B-A3B等、  バックエンド  (gemma4-e4b-ov等、
+      VRAMに載らない分は (gemma4:12b等) IR変換済みの小さい
+      RAM/SSDへ逃がす)                 モデル、8084番)
 ```
 
 - ルーターは推論しない。起動・停止・健康確認・転送だけをする。
@@ -89,7 +89,7 @@ Jetson現行: 呼ばれた方を優先（priority = 最後に呼ばれた側）�
 
 Addressable Recall Compaction formal-v1を参考にしていますが、
 動作を保証するものではありません。その良い所を取り込み、私たちの強みを残します。
-バックエンド（Maya/llama.cpp）によらずルーター層で共通に通す。
+バックエンド（Maya/llama.cpp/OpenVINO）によらずルーター層で共通に通す。
 
 取り込むもの:
 1. 引用を短く。呼び戻し方法の説明は要約の冒頭に1回だけ。
@@ -141,10 +141,28 @@ Pi側の記録帳ARCは改良不要。対象はルーター側のみ。
 - 制限事項: 個人利用を想定しているため、複数人利用や外部公開での
   認証の効き目は試していない。外部公開する場合は別途検証が要る。
 
+## 6.2 OpenVINOバックエンド（2026-12-31準備）
+
+- 大きなモデルはMayaが本命。OpenVINOはVRAMに載る小さい
+  モデル用の補助とし、Gemma 4をOpenVINO IR形式に変換した
+  フォルダを使う（専用モデルではない）。
+- `openvino-backend` が単一モデル専用のOpenAI互換プロセスとして
+  `/health`、`/v1/models`、`/v1/chat/completions`
+  （stream=trueでSSE）を出す。生成は直列化する。
+- 実エンジン（OpenVINO GenAI `LLMPipeline`）はCMakeオプション
+  `MODEL_ROUTER_OPENVINO=ON` のときだけリンクする。既定は
+  スタブで、起動時に理由を出して止まる。OpenAI互換の変換は
+  偽エンジンでテストし、モデルファイルなしで検証する。
+- 画像解析はオミットし、画像入りは明示エラーにする。
+- B580実機でのビルド・実行、GenAIの版とAPIの一致、変換済み
+  モデルの対応と実測ピークは未確認。詳細は
+  [OPENVINO.md](OPENVINO.md)。
+
 ## 7. 設定ファイル
 
 INI風の単純な形式（外部ライブラリ不要）。モデルごとに:
-id、backend（maya/llama/external）、command、port、health_path、
+id、backend（maya/llama/openvino/external）、command、port、
+model_dir、ov_device（openvino用）、health_path、
 ctx、arc_budget、arc_threshold、peak_vram_gb、peak_ram_gb、
 vision、warmup_tokens、coexist（同居可モデル）。
 認証は `[auth]` に enabled（標準false）と api_key_env を書く。
