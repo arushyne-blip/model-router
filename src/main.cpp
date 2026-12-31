@@ -17,7 +17,12 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <mutex>
+#include <streambuf>
 #include <string>
 
 namespace
@@ -28,6 +33,110 @@ std::atomic<bool> g_stop{false};
 void onSignal(int)
 {
     g_stop.store(true);
+}
+
+// Router log file (<log_dir>/router.log) tee'd with the
+// console. ERR_CONNECTION_REFUSED at the client means this
+// entrance is not listening -- router stopped, crashed, or
+// never started -- and a console-only log leaves no reason
+// behind once the window is gone. Every write is flushed.
+class TeeBuf : public std::streambuf
+{
+public:
+    TeeBuf(std::streambuf* console, std::ofstream* file,
+           std::mutex* mutex)
+        : console_(console), file_(file), mutex_(mutex)
+    {
+    }
+
+protected:
+    int overflow(int ch) override
+    {
+        if (ch == traits_type::eof())
+        {
+            return ch;
+        }
+        char c = static_cast<char>(ch);
+        return xsputn(&c, 1) == 1 ? ch : traits_type::eof();
+    }
+
+    std::streamsize xsputn(const char* data,
+                           std::streamsize count) override
+    {
+        std::lock_guard<std::mutex> lock(*mutex_);
+        if (console_ != nullptr)
+        {
+            console_->sputn(data, count);
+            console_->pubsync();
+        }
+        if (file_ != nullptr && file_->good())
+        {
+            file_->write(data, count);
+            file_->flush();
+        }
+        return count;
+    }
+
+    int sync() override
+    {
+        std::lock_guard<std::mutex> lock(*mutex_);
+        if (console_ != nullptr)
+        {
+            console_->pubsync();
+        }
+        if (file_ != nullptr)
+        {
+            file_->flush();
+        }
+        return 0;
+    }
+
+private:
+    std::streambuf* console_;
+    std::ofstream* file_;
+    std::mutex* mutex_;
+};
+
+std::ofstream g_log_file;
+std::mutex g_log_mutex;
+TeeBuf* g_cout_tee = nullptr;
+TeeBuf* g_cerr_tee = nullptr;
+
+bool installRouterLog(const std::string& log_dir,
+                      std::string& log_path)
+{
+    if (log_dir.empty())
+    {
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(log_dir, ec);
+    log_path =
+        (std::filesystem::path(log_dir) / "router.log").string();
+    g_log_file.open(log_path, std::ios::app);
+    if (!g_log_file.good())
+    {
+        return false;
+    }
+    g_cout_tee = new TeeBuf(std::cout.rdbuf(), &g_log_file,
+                            &g_log_mutex);
+    g_cerr_tee = new TeeBuf(std::cerr.rdbuf(), &g_log_file,
+                            &g_log_mutex);
+    std::cout.rdbuf(g_cout_tee);
+    std::cerr.rdbuf(g_cerr_tee);
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
+    return true;
+}
+
+void onTerminate()
+{
+    std::cerr << "[router] terminate called; router is "
+                 "dying, entrance will refuse connections"
+              << std::endl;
+    std::cout.flush();
+    std::cerr.flush();
+    std::abort();
 }
 
 bool readConfigFile(const char* path, std::string& text)
@@ -143,6 +252,11 @@ void printTable(const router::Config& cfg)
 
 int main(int argc, char** argv)
 {
+    // Flushed per line even when output is redirected to a
+    // file; a terminated router must not lose its log tail.
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
+    std::set_terminate(onTerminate);
     if (argc < 2)
     {
         std::cerr << "usage: model-router <model-router.ini> "
@@ -195,6 +309,21 @@ int main(int argc, char** argv)
     if (port_override > 0)
     {
         cfg.router.port = port_override;
+    }
+    if (!check_only)
+    {
+        std::string log_path;
+        if (installRouterLog(cfg.router.log_dir, log_path))
+        {
+            std::cerr << "[router] starting config=" << argv[1]
+                      << " log=" << log_path << std::endl;
+        }
+        else
+        {
+            std::cerr << "[router] cannot open router log in "
+                      << cfg.router.log_dir
+                      << "; console only" << std::endl;
+        }
     }
     printTable(cfg);
     if (check_only)
@@ -275,9 +404,13 @@ int main(int argc, char** argv)
         },
         g_stop);
 
-    std::cout << "stopping backends...\n";
+    std::cerr << "[router] stop signal received; entrance "
+                 "closing (clients will see connection "
+                 "refused)"
+              << std::endl;
+    std::cout << "stopping backends..." << std::endl;
     core.shutdown();
     backend.stopAll();
-    std::cout << "stopped\n";
+    std::cout << "stopped" << std::endl;
     return 0;
 }

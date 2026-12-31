@@ -1,5 +1,6 @@
 #include "router/openvino_backend.hpp"
 #include <exception>
+#include <iostream>
 #include <new>
 #include <utility>
 
@@ -76,10 +77,29 @@ public:
             ov::genai::ChatHistory history;
             for (const ChatMessage& message : messages)
             {
-                history.push_back({{"role", message.role},
+                // Chat templates know system/user/assistant.
+                // Clients also send developer (system-like)
+                // and tool/function results; passing those
+                // roles through can make the template drop
+                // or reject the turn.
+                std::string role = message.role;
+                if (role == "developer")
+                {
+                    role = "system";
+                }
+                else if (role == "tool" || role == "function")
+                {
+                    role = "user";
+                }
+                history.push_back({{"role", role},
                                    {"content", message.content}});
             }
-            ov::genai::GenerationConfig config;
+            // Start from the model's own generation config
+            // (eos/stop tokens from generation_config.json),
+            // not a default-constructed one, and override
+            // only what the request asked for.
+            ov::genai::GenerationConfig config =
+                pipe_->get_generation_config();
             if (params.max_new_tokens > 0)
             {
                 config.max_new_tokens =
@@ -96,10 +116,13 @@ public:
                 config.top_p = static_cast<float>(params.top_p);
             }
             ov::genai::DecodedResults decoded;
+            std::string streamed_text;
             if (on_token)
             {
-                auto streamer = [&on_token](std::string piece)
+                auto streamer =
+                    [&on_token, &streamed_text](std::string piece)
                 {
+                    streamed_text += piece;
                     if (on_token(piece))
                     {
                         return ov::genai::StreamingStatus::RUNNING;
@@ -119,6 +142,16 @@ public:
             {
                 result.text = decoded.texts[0];
             }
+            if (result.text.empty())
+            {
+                // Keep what was streamed even when the
+                // decoded result carries no text.
+                result.text = streamed_text;
+            }
+            std::cerr << "[openvino-engine] generated"
+                      << " text_chars=" << result.text.size()
+                      << " streamed_chars="
+                      << streamed_text.size() << std::endl;
             result.finish_reason = "stop";
             if (!decoded.finish_reasons.empty() &&
                 decoded.finish_reasons[0] ==

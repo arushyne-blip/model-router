@@ -196,8 +196,19 @@ void handleConnection(SocketHandle socket_handle,
     std::string body;
     if (!readRequest(socket_handle, method, path, body))
     {
+        std::cerr << "[openvino-backend] unreadable request"
+                  << std::endl;
         closeSocket(socket_handle);
         return;
+    }
+    if (path != "/health")
+    {
+        // Flushed per request: stdout/stderr go to a log
+        // file, and a crash or TerminateJobObject must not
+        // take the trace with it (0-byte log, 2026-12-31).
+        std::cerr << "[openvino-backend] " << method << " "
+                  << path << " body_bytes=" << body.size()
+                  << std::endl;
     }
     std::string response;
     if (method == "GET" && path == "/health")
@@ -268,6 +279,11 @@ std::string argValue(int argc, char** argv, const std::string& name,
 
 int main(int argc, char** argv)
 {
+    // Log to a file, not a terminal: without unit buffering
+    // every line sits in the stream buffer and is lost when
+    // the router terminates this process or it crashes.
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
     std::string model_id = argValue(argc, argv, "--model-id", "");
     std::string model_dir = argValue(argc, argv, "--model-dir", "");
     std::string device = argValue(argc, argv, "--device", "GPU");
@@ -281,15 +297,20 @@ int main(int argc, char** argv)
         return 2;
     }
 
+    std::cerr << "[openvino-backend] starting model-id="
+              << model_id << " model-dir=" << model_dir
+              << " device=" << device << " host=" << host
+              << " port=" << port << std::endl;
     router::OpenVinoBackend backend(model_id,
                                     router::makeOpenVinoEngine());
     std::string error;
     if (!backend.load(model_dir, device, error))
     {
-        std::cerr << "model load failed: " << error << "\n";
+        std::cerr << "model load failed: " << error << std::endl;
         return 1;
     }
-    std::cout << "loaded " << model_id << " on " << device << "\n";
+    std::cout << "loaded " << model_id << " on " << device
+              << std::endl;
 
 #if defined(_WIN32)
     WSADATA wsa;
@@ -332,7 +353,7 @@ int main(int argc, char** argv)
         return 1;
     }
     std::cout << "listening on http://" << host << ":" << port
-              << "/v1/chat/completions\n";
+              << "/v1/chat/completions" << std::endl;
     while (true)
     {
         SocketHandle connection = accept(listener, nullptr, nullptr);

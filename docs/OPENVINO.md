@@ -144,6 +144,14 @@ openvino-backend --model-id gemma-4-e4b-ov --model-dir <model-dir> --device GPU 
 - 起動直後にモデルを読み込みます。読み込めなければ理由を出して
   終了します（数時間後のOOMではなく、起動直後の明示エラー）。
 - 停止はプロセス終了です。
+- ログは毎行flushします。ルーター経由では
+  `logs\<モデル名>.log`（例: `C:\ai\logs\gemma-4-12b-ov.log`）に
+  起動・読み込み・生成開始/完了/失敗（文字数と所要時間のみ、
+  本文は記録しません）が残ります。生成が空の場合は
+  `generation_empty`、生成中に落ちた場合はルーターが
+  `backend_unreachable` のエラーchunkを返します。入口への
+  `ERR_CONNECTION_REFUSED` はルーター（8090番）が待っていない
+  状態で、`logs\router.log` の末尾が理由です。
 
 設定例は
 [config/intel-b580.example.ini](../config/intel-b580.example.ini)

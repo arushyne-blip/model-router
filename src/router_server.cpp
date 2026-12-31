@@ -87,6 +87,94 @@ std::vector<uint64_t> arcReferences(const std::string& text)
     return ids;
 }
 
+// Crude scan of streamed SSE text: did any chunk carry
+// visible content (or tool calls), and did an error chunk
+// already pass? Chunk boundaries can split JSON, so the
+// caller scans a rolling tail, not single chunks.
+bool streamHasContent(const std::string& text)
+{
+    if (text.find("\"tool_calls\"") != std::string::npos)
+    {
+        return true;
+    }
+    size_t pos = 0;
+    while ((pos = text.find("\"content\"", pos)) !=
+           std::string::npos)
+    {
+        size_t i = pos + 9;
+        while (i < text.size() &&
+               (text[i] == ' ' || text[i] == ':' ||
+                text[i] == '\t'))
+        {
+            i++;
+        }
+        if (i < text.size() && text[i] == '"' &&
+            i + 1 < text.size() && text[i + 1] != '"')
+        {
+            return true;
+        }
+        pos += 9;
+    }
+    return false;
+}
+
+bool streamHasError(const std::string& text)
+{
+    return text.find("\"error\"") != std::string::npos;
+}
+
+// Non-streaming 200 must carry an answer: choices with
+// non-empty content or tool calls. An empty body or empty
+// content is the silent no-output failure, made explicit.
+bool completionHasAnswer(const std::string& body)
+{
+    JsonCodec codec;
+    Json root;
+    std::string error;
+    if (!codec.parse(body, root, error) ||
+        root.type != Json::Type::Object)
+    {
+        return false;
+    }
+    const Json* choices = root.find("choices");
+    if (choices == nullptr ||
+        choices->type != Json::Type::Array ||
+        choices->items.empty())
+    {
+        return false;
+    }
+    const Json* message = choices->items[0].find("message");
+    if (message == nullptr)
+    {
+        message = choices->items[0].find("delta");
+    }
+    if (message == nullptr)
+    {
+        return false;
+    }
+    const Json* tool_calls = message->find("tool_calls");
+    if (tool_calls != nullptr &&
+        tool_calls->type == Json::Type::Array &&
+        !tool_calls->items.empty())
+    {
+        return true;
+    }
+    const Json* content = message->find("content");
+    if (content == nullptr)
+    {
+        return false;
+    }
+    if (content->type == Json::Type::String)
+    {
+        return !content->text.empty();
+    }
+    if (content->type == Json::Type::Array)
+    {
+        return !content->items.empty();
+    }
+    return false;
+}
+
 } // namespace
 
 Forwarder::~Forwarder()
@@ -495,7 +583,7 @@ RouterResponse RouterCore::handleChat(
         std::cerr << "[router] compaction refused for "
                   << spec.id << ": " << compacted.error
                   << " before=" << compacted.before_tokens
-                  << " after=" << compacted.after_tokens << "\n";
+                  << " after=" << compacted.after_tokens << std::endl;
         return errorResponse(status, compacted.error,
                              "compaction_refused");
     }
@@ -509,7 +597,7 @@ RouterResponse RouterCore::handleChat(
                   << " fixed=" << compacted.fixed_tokens
                   << " budget=" << compacted.budget_tokens
                   << " hard=" << compacted.hard_limit_tokens
-                  << " stored=" << compacted.stored << "\n";
+                  << " stored=" << compacted.stored << std::endl;
     }
     if (!compacted.system_messages.empty() &&
         messages_json != nullptr)
@@ -591,7 +679,7 @@ RouterResponse RouterCore::handleChat(
                       << chat.max_tokens
                       << " allowance=" << allowance
                       << " room=" << room
-                      << " ctx=" << spec.ctx << "\n";
+                      << " ctx=" << spec.ctx << std::endl;
         }
     }
 
@@ -639,7 +727,7 @@ RouterResponse RouterCore::handleChat(
                     messages_field->items.begin(), item);
                 std::cerr << "[router] arc recall injected "
                              "entries="
-                          << references.size() << "\n";
+                          << references.size() << std::endl;
             }
         }
     }
@@ -660,20 +748,108 @@ RouterResponse RouterCore::handleChat(
         switcher_.generationStarted(spec.id);
     }
 
+    // Only a 200 answer may become an SSE stream head. A
+    // backend error (503 generation failed and friends) sent
+    // as a stream head leaves the client with an event
+    // stream containing a bare error object, which it shows
+    // as no output at all; collect it as a plain error
+    // response instead.
+    std::function<bool(int, const std::string&)> gated_head;
+    if (chat.stream && on_head)
+    {
+        gated_head = [on_head](int status,
+                               const std::string& content_type)
+        {
+            if (status != 200)
+            {
+                return false;
+            }
+            return on_head(status, content_type);
+        };
+    }
+    // Watch the stream go by: a close-delimited body makes a
+    // backend that died mid-generation look like a normal
+    // end of stream, so [DONE] is the only proof it
+    // finished, and content is the only proof it answered.
+    bool saw_done = false;
+    bool saw_content = false;
+    bool saw_error = false;
+    std::string scan_tail;
+    std::function<bool(const std::string&)> watched_chunk;
+    if (chat.stream && on_chunk)
+    {
+        watched_chunk =
+            [&spec, on_chunk, &saw_done, &saw_content,
+             &saw_error, &scan_tail](const std::string& chunk)
+        {
+            scan_tail += chunk;
+            if (scan_tail.size() > 16384)
+            {
+                scan_tail.erase(0, scan_tail.size() - 8192);
+            }
+            if (streamHasContent(scan_tail))
+            {
+                saw_content = true;
+            }
+            if (streamHasError(scan_tail))
+            {
+                saw_error = true;
+            }
+            if (chunk.find("[DONE]") != std::string::npos)
+            {
+                saw_done = true;
+                if (!saw_content && !saw_error)
+                {
+                    std::cerr << "[router] stream from "
+                              << spec.id
+                              << " ended with no content"
+                              << std::endl;
+                    OpenAiCodec error_codec;
+                    on_chunk(
+                        "data: " +
+                        error_codec.errorJson(
+                            "backend " + spec.id +
+                                " produced no output "
+                                "(empty stream)",
+                            "server_error",
+                            "generation_empty") +
+                        "\n\n");
+                    saw_error = true;
+                }
+            }
+            return on_chunk(chunk);
+        };
+    }
+    std::cerr << "[router] forward model=" << spec.id
+              << " port=" << spec.port
+              << " stream=" << (chat.stream ? "true" : "false")
+              << " body_bytes=" << forward_body.size() << std::endl;
     HttpClientResult result;
     bool transport_ok = forwarder_.forward(
-        spec, forward_body,
-        chat.stream ? on_head
-                    : std::function<bool(
-                          int, const std::string&)>(),
-        chat.stream ? on_chunk
-                    : std::function<bool(const std::string&)>(),
-        result);
+        spec, forward_body, gated_head, watched_chunk, result);
+    bool stream_incomplete = chat.stream && result.streamed &&
+                             transport_ok &&
+                             result.status == 200 && !saw_done;
+    if (stream_incomplete)
+    {
+        std::cerr << "[router] stream from " << spec.id
+                  << " ended without [DONE]; backend died?"
+                  << std::endl;
+    }
+    std::cerr << "[router] forward done model=" << spec.id
+              << " ok=" << (transport_ok ? "true" : "false")
+              << " status=" << result.status
+              << " streamed=" << (result.streamed ? "true" : "false")
+              << " body_bytes=" << result.body.size()
+              << (result.error.empty()
+                      ? std::string("")
+                      : " error=" + result.error)
+              << std::endl;
 
     {
         std::lock_guard<std::mutex> lock(switch_mutex_);
         switcher_.generationFinished(spec.id);
-        if (!transport_ok)
+        if (!transport_ok || stream_incomplete)
         {
             // Backend died or never answered: next request
             // restarts it instead of forwarding into the void.
@@ -688,12 +864,57 @@ RouterResponse RouterCore::handleChat(
         switcher_.expirePendingIfIdle();
     }
 
-    if (!transport_ok)
+    if (!transport_ok || stream_incomplete)
     {
+        std::string detail = result.error;
+        if (stream_incomplete)
+        {
+            detail =
+                "stream ended without [DONE]; backend process "
+                "died during generation? see logs/" +
+                spec.id + ".log";
+        }
+        if (result.streamed && on_chunk)
+        {
+            // The stream head (and maybe some chunks) already
+            // reached the client, then the backend died --
+            // GPU memory freed, no more output. A second
+            // HTTP response appended to the open stream is
+            // discarded by the client; send the error as a
+            // chunk on the stream instead.
+            OpenAiCodec error_codec;
+            std::string payload =
+                "data: " +
+                error_codec.errorJson(
+                    "backend " + spec.id + ": " + detail,
+                    "server_error", "backend_unreachable") +
+                "\n\n";
+            on_chunk(payload);
+            on_chunk("data: [DONE]\n\n");
+            RouterResponse response;
+            response.status = 502;
+            response.content_type = "text/event-stream";
+            response.streamed = true;
+            return response;
+        }
         return errorResponse(502,
                              "backend " + spec.id + ": " +
-                                 result.error,
+                                 detail,
                              "backend_unreachable");
+    }
+    if (!chat.stream && result.status == 200 &&
+        !completionHasAnswer(result.body))
+    {
+        std::cerr << "[router] empty completion from "
+                  << spec.id << " body_bytes="
+                  << result.body.size() << std::endl;
+        return errorResponse(
+            502,
+            "backend " + spec.id +
+                " returned no answer (empty completion); "
+                "see logs/" +
+                spec.id + ".log",
+            "backend_empty_response");
     }
     RouterResponse response;
     response.status = result.status;

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstring>
 #include <exception>
+#include <iostream>
 #include <mutex>
 #include <new>
 #include <thread>
@@ -750,17 +751,22 @@ void HttpServer::serve(const Handler& handler,
                     }
                     catch (const std::bad_alloc&)
                     {
+                        std::cerr << "[router] out of memory "
+                                     "handling request"
+                                  << std::endl;
                         closeSocket(connection);
                         throw;
                     }
                     catch (const std::exception& e)
                     {
+                        std::cerr << "[router] request handler "
+                                     "exception: "
+                                  << e.what() << std::endl;
                         responder.send(
                             500, "application/json",
                             std::string("{\"error\":{\"message\":"
                                         "\"internal error\"}}"),
                             "");
-                        (void)e;
                     }
                 }
                 closeSocket(connection);
@@ -861,6 +867,10 @@ bool httpClientRequest(
                : std::function<bool(const std::string&)>(),
         collected);
     closeSocket(handle);
+    // Record streaming even on failure: the head and any
+    // chunks already reached the client, so the caller must
+    // not append a second HTTP response to the open stream.
+    result.streamed = stream;
     if (!body_ok)
     {
         result.error = "response body read failed from " + host +
@@ -868,7 +878,6 @@ bool httpClientRequest(
         return false;
     }
     result.ok = true;
-    result.streamed = stream;
     result.body = collected;
     return true;
 }

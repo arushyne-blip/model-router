@@ -61,6 +61,49 @@ void sleepMs(int ms)
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
+// The router writes the first line itself, before spawning.
+// A child that dies before main() runs (missing DLL, bad
+// command) then still leaves a trace instead of a 0-byte
+// log, and the line marks where each start begins.
+void appendLogHeader(const std::string& log_path,
+                     const ModelSpec& spec)
+{
+    if (log_path.empty())
+    {
+        return;
+    }
+    std::FILE* file = nullptr;
+#if defined(_MSC_VER)
+    if (fopen_s(&file, log_path.c_str(), "ab") != 0)
+    {
+        file = nullptr;
+    }
+#else
+    file = std::fopen(log_path.c_str(), "ab");
+#endif
+    if (file == nullptr)
+    {
+        std::cerr << "[router] cannot open backend log "
+                  << log_path << std::endl;
+        return;
+    }
+    std::string line = "[router] starting " + spec.id +
+                       " port=" + std::to_string(spec.port) +
+                       " command=" + spec.command + "\n";
+    size_t written =
+        std::fwrite(line.data(), 1, line.size(), file);
+    if (written != line.size())
+    {
+        std::cerr << "[router] cannot write backend log "
+                  << log_path << std::endl;
+    }
+    if (std::fclose(file) != 0)
+    {
+        std::cerr << "[router] cannot close backend log "
+                  << log_path << std::endl;
+    }
+}
+
 } // namespace
 
 struct ProcessBackend::Child
@@ -249,7 +292,7 @@ bool ProcessBackend::startInternal(const ModelSpec& spec,
         child->adopted = true;
         children_[spec.id] = child;
         std::cerr << "[router] adopted running backend "
-                  << spec.id << " on port " << spec.port << "\n";
+                  << spec.id << " on port " << spec.port << std::endl;
         error.clear();
         return true;
     }
@@ -275,6 +318,8 @@ bool ProcessBackend::startInternal(const ModelSpec& spec,
         }
     }
 
+    appendLogHeader(log_path, spec);
+
     Child* child = new Child();
 #if defined(_WIN32)
     child->job = CreateJobObjectW(nullptr, nullptr);
@@ -289,16 +334,34 @@ bool ProcessBackend::startInternal(const ModelSpec& spec,
                                 &limits, sizeof(limits));
     }
     HANDLE log_handle = INVALID_HANDLE_VALUE;
+    HANDLE nul_handle = INVALID_HANDLE_VALUE;
     if (!log_path.empty())
     {
         SECURITY_ATTRIBUTES security;
         std::memset(&security, 0, sizeof(security));
         security.nLength = sizeof(security);
         security.bInheritHandle = TRUE;
-        log_handle = CreateFileA(log_path.c_str(),
-                                 FILE_APPEND_DATA,
+        // A plain write handle positioned at end of file.
+        // FILE_APPEND_DATA alone gives the child a handle
+        // its C runtime may refuse to write through, which
+        // also leaves a 0-byte log.
+        log_handle = CreateFileA(log_path.c_str(), GENERIC_WRITE,
                                  FILE_SHARE_READ | FILE_SHARE_WRITE,
                                  &security, OPEN_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (log_handle != INVALID_HANDLE_VALUE)
+        {
+            SetFilePointer(log_handle, 0, nullptr, FILE_END);
+        }
+        else
+        {
+            std::cerr << "[router] cannot open backend log "
+                      << log_path << " (Windows error "
+                      << GetLastError() << ")" << std::endl;
+        }
+        nul_handle = CreateFileA("NUL", GENERIC_READ,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &security, OPEN_EXISTING,
                                  FILE_ATTRIBUTE_NORMAL, nullptr);
     }
     STARTUPINFOA startup;
@@ -309,7 +372,10 @@ bool ProcessBackend::startInternal(const ModelSpec& spec,
         startup.dwFlags |= STARTF_USESTDHANDLES;
         startup.hStdOutput = log_handle;
         startup.hStdError = log_handle;
-        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        startup.hStdInput =
+            nul_handle != INVALID_HANDLE_VALUE
+                ? nul_handle
+                : GetStdHandle(STD_INPUT_HANDLE);
     }
     // cmd.exe /C so .bat launchers (START-MAYA.bat) work.
     std::string command_line = "cmd.exe /C " + spec.command;
@@ -326,6 +392,10 @@ bool ProcessBackend::startInternal(const ModelSpec& spec,
     if (log_handle != INVALID_HANDLE_VALUE)
     {
         CloseHandle(log_handle);
+    }
+    if (nul_handle != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(nul_handle);
     }
     if (!created)
     {
@@ -367,6 +437,12 @@ bool ProcessBackend::startInternal(const ModelSpec& spec,
     if (pid == 0)
     {
         setsid(); // own process group: stop kills the tree
+        int nul_fd = open("/dev/null", O_RDONLY);
+        if (nul_fd >= 0)
+        {
+            dup2(nul_fd, STDIN_FILENO);
+            close(nul_fd);
+        }
         if (log_fd >= 0)
         {
             dup2(log_fd, STDOUT_FILENO);
@@ -385,7 +461,7 @@ bool ProcessBackend::startInternal(const ModelSpec& spec,
 #endif
     children_[spec.id] = child;
     std::cerr << "[router] starting " << spec.id << ": "
-              << spec.command << "\n";
+              << spec.command << std::endl;
 
     if (!waitHealthy(spec, error))
     {
@@ -394,7 +470,7 @@ bool ProcessBackend::startInternal(const ModelSpec& spec,
         return false;
     }
     std::cerr << "[router] " << spec.id << " healthy on port "
-              << spec.port << "\n";
+              << spec.port << std::endl;
     error.clear();
     return true;
 }
@@ -440,8 +516,23 @@ bool ProcessBackend::stopInternal(const ModelSpec& spec,
         return true;
     }
 
-    std::cerr << "[router] stopping " << spec.id << "\n";
+    std::cerr << "[router] stopping " << spec.id << std::endl;
 #if defined(_WIN32)
+    // Capture a crash exit code before terminating: if the
+    // backend already died (GPU memory freed, no output),
+    // its code is the evidence.
+    DWORD exit_code = STILL_ACTIVE;
+    if (child->process != nullptr)
+    {
+        GetExitCodeProcess(child->process, &exit_code);
+    }
+    if (exit_code != STILL_ACTIVE)
+    {
+        std::cerr << "[router] " << spec.id
+                  << " already exited, exit_code=" << exit_code
+                  << " (0x" << std::hex << exit_code << std::dec
+                  << ")" << std::endl;
+    }
     if (child->job != nullptr)
     {
         TerminateJobObject(child->job, 1);
@@ -462,13 +553,21 @@ bool ProcessBackend::stopInternal(const ModelSpec& spec,
         CloseHandle(child->job); // kill-on-close reaps leftovers
     }
 #else
+    int status = 0;
+    pid_t already = waitpid(child->pid, &status, WNOHANG);
+    if (already == child->pid)
+    {
+        std::cerr << "[router] " << spec.id
+                  << " already exited, status=" << status
+                  << std::endl;
+    }
     kill(-child->pid, SIGTERM);
     auto deadline = std::chrono::steady_clock::now() +
                     std::chrono::seconds(stop_timeout_sec_);
-    bool exited = false;
-    while (std::chrono::steady_clock::now() < deadline)
+    bool exited = already == child->pid;
+    while (!exited &&
+           std::chrono::steady_clock::now() < deadline)
     {
-        int status = 0;
         pid_t rc = waitpid(child->pid, &status, WNOHANG);
         if (rc == child->pid || rc < 0)
         {
@@ -480,7 +579,6 @@ bool ProcessBackend::stopInternal(const ModelSpec& spec,
     if (!exited)
     {
         kill(-child->pid, SIGKILL);
-        int status = 0;
         waitpid(child->pid, &status, 0);
     }
     else

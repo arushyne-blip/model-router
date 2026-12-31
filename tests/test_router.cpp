@@ -78,7 +78,16 @@ public:
             result.error = "model is not loaded";
             return result;
         }
+        if (fail)
+        {
+            result.error = "fake generation failure";
+            return result;
+        }
         result.text = "echo:" + messages.back().content;
+        if (empty)
+        {
+            result.text = "";
+        }
         if (params.max_new_tokens > 0 &&
             static_cast<int>(result.text.size()) > params.max_new_tokens)
         {
@@ -86,13 +95,20 @@ public:
                 static_cast<size_t>(params.max_new_tokens));
             result.finish_reason = "length";
         }
-        if (on_token)
+        if (on_token && !silent_stream)
         {
             on_token(result.text);
         }
         result.ok = true;
         return result;
     }
+
+    // Failure shapes seen on the B580 machine (2026-12-31):
+    // generation "succeeds" with no text, or returns text
+    // without ever calling the streamer.
+    bool empty = false;
+    bool silent_stream = false;
+    bool fail = false;
 
 private:
     bool loaded_ = false;
@@ -156,17 +172,69 @@ public:
         result.ok = true;
         result.status = 200;
         result.content_type = "application/json";
+        if (error_status)
+        {
+            // Backend answered 503 (e.g. generation failed)
+            // to a streaming request. The router must not
+            // forward that as an SSE stream head; the error
+            // body has to reach the client as a plain error.
+            result.status = 503;
+            if (on_head && on_chunk &&
+                body.find("\"stream\":true") !=
+                    std::string::npos)
+            {
+                result.streamed =
+                    on_head(503, "application/json");
+                if (result.streamed)
+                {
+                    on_chunk("{\"error\":{\"message\":"
+                             "\"generation failed\"}}");
+                    return true;
+                }
+            }
+            result.body = "{\"error\":{\"message\":"
+                          "\"generation failed\"}}";
+            return true;
+        }
         if (on_head && on_chunk &&
             body.find("\"stream\":true") != std::string::npos)
         {
             result.streamed = on_head(200, "text/event-stream");
             if (result.streamed)
             {
-                on_chunk("data: {\"echo\":\"" + spec.id +
-                         "\"}\n\n");
+                if (!done_empty)
+                {
+                    on_chunk(
+                        "data: {\"choices\":[{\"delta\":"
+                        "{\"content\":\"echo:" +
+                        spec.id + "\"}}]}\n\n");
+                }
+                if (die_mid_stream)
+                {
+                    // Backend process died during generation
+                    // (GPU memory freed, no more output). The
+                    // stream head already reached the client.
+                    result.ok = false;
+                    result.error = "no response from backend";
+                    return false;
+                }
+                if (no_done)
+                {
+                    // Close-delimited stream that simply ends:
+                    // transport looks fine, but no [DONE]
+                    // ever arrived (backend died; the socket
+                    // close is indistinguishable from a
+                    // normal end without the terminator).
+                    return true;
+                }
                 on_chunk("data: [DONE]\n\n");
                 return true;
             }
+        }
+        if (empty_body)
+        {
+            result.body = "";
+            return true;
         }
         result.body = "{\"model\":\"" + spec.id +
                       "\",\"choices\":[{\"message\":{"
@@ -177,6 +245,11 @@ public:
     std::string last_model;
     std::string last_body;
     int delay_ms = 0;
+    bool error_status = false;
+    bool die_mid_stream = false;
+    bool no_done = false;
+    bool done_empty = false;
+    bool empty_body = false;
 };
 
 static HttpRequest chatRequest(const std::string& model,
@@ -798,6 +871,160 @@ int main()
         std::string out = codec.serialize(root);
         CHECK(out.find("tools") != std::string::npos);
         CHECK(out.find("1.50") != std::string::npos);
+    }
+
+    // OpenVINO backend: no silent empty output. On the B580
+    // machine the GPU ran, its memory was freed, and VS Code
+    // showed nothing with a 0-byte log (2026-12-31). An empty
+    // generation must be an explicit error, text returned
+    // without streamer calls must still reach the client,
+    // and a failed streaming generation must emit an error
+    // chunk instead of a bare [DONE].
+    {
+        FakeEngine* engine = new FakeEngine();
+        OpenVinoBackend backend(
+            "gemma4-ov",
+            std::unique_ptr<TextEngine>(engine));
+        std::string error;
+        std::string response;
+        CHECK(backend.load("<model-dir>", "GPU", error));
+
+        engine->empty = true;
+        CHECK(backend.handleChat(
+                  "{\"model\":\"gemma4-ov\",\"messages\":"
+                  "[{\"role\":\"user\",\"content\":\"hello\"}]}",
+                  response) == 503);
+        CHECK(response.find("generation_empty") !=
+              std::string::npos);
+
+        std::string streamed;
+        auto on_chunk = [&streamed](const std::string& chunk)
+        {
+            streamed += chunk;
+            return true;
+        };
+        CHECK(backend.handleChatStream(
+                  "{\"model\":\"gemma4-ov\",\"stream\":true,"
+                  "\"messages\":[{\"role\":\"user\","
+                  "\"content\":\"hello\"}]}",
+                  on_chunk, response) == 503);
+        CHECK(streamed.find("generation_empty") !=
+              std::string::npos);
+        CHECK(streamed.find("[DONE]") != std::string::npos);
+        engine->empty = false;
+
+        // Engine returns text but never calls the streamer:
+        // the text must not be discarded.
+        engine->silent_stream = true;
+        streamed.clear();
+        CHECK(backend.handleChatStream(
+                  "{\"model\":\"gemma4-ov\",\"stream\":true,"
+                  "\"messages\":[{\"role\":\"user\","
+                  "\"content\":\"hello\"}]}",
+                  on_chunk, response) == 200);
+        CHECK(streamed.find("echo:hello") !=
+              std::string::npos);
+        CHECK(streamed.find("[DONE]") != std::string::npos);
+        engine->silent_stream = false;
+
+        // Generation failure mid-stream: error chunk, not
+        // silence.
+        engine->fail = true;
+        streamed.clear();
+        CHECK(backend.handleChatStream(
+                  "{\"model\":\"gemma4-ov\",\"stream\":true,"
+                  "\"messages\":[{\"role\":\"user\","
+                  "\"content\":\"hello\"}]}",
+                  on_chunk, response) == 503);
+        CHECK(streamed.find("generation_failed") !=
+              std::string::npos);
+        CHECK(streamed.find("[DONE]") != std::string::npos);
+        engine->fail = false;
+    }
+
+    // Router core: a backend error answer to a streaming
+    // request is not forwarded as an SSE head, and a backend
+    // dying mid-stream produces an error chunk on the open
+    // stream instead of a second HTTP response appended to
+    // it (which the client silently discards).
+    {
+        FakeBackend backend;
+        FakeForwarder forwarder;
+        RouterCore core(twoModelConfig(), backend, forwarder,
+                        "");
+        HttpRequest stream_req =
+            chatRequest("gemma-4-e4b-ov", "hello");
+        stream_req.body =
+            "{\"model\":\"gemma-4-e4b-ov\",\"stream\":true,"
+            "\"messages\":[{\"role\":\"user\","
+            "\"content\":\"hello\"}]}";
+        std::string streamed;
+        bool head_sent = false;
+        auto on_head = [&head_sent](int, const std::string&)
+        {
+            head_sent = true;
+            return true;
+        };
+        auto on_chunk = [&streamed](const std::string& chunk)
+        {
+            streamed += chunk;
+            return true;
+        };
+
+        forwarder.error_status = true;
+        auto r1 = core.handle(stream_req, on_head, on_chunk);
+        CHECK(r1.status == 503);
+        CHECK(!r1.streamed);
+        CHECK(!head_sent);
+        CHECK(r1.body.find("generation failed") !=
+              std::string::npos);
+        forwarder.error_status = false;
+
+        forwarder.die_mid_stream = true;
+        streamed.clear();
+        head_sent = false;
+        auto r2 = core.handle(stream_req, on_head, on_chunk);
+        CHECK(head_sent);
+        CHECK(r2.streamed);
+        CHECK(streamed.find("backend_unreachable") !=
+              std::string::npos);
+        CHECK(streamed.find("[DONE]") != std::string::npos);
+        forwarder.die_mid_stream = false;
+
+        // Stream ends without [DONE]: the backend died and
+        // the close-delimited body made transport look fine.
+        // The client must get an error chunk, not silence.
+        forwarder.no_done = true;
+        streamed.clear();
+        auto r3 = core.handle(stream_req, on_head, on_chunk);
+        CHECK(r3.streamed);
+        CHECK(streamed.find("backend_unreachable") !=
+              std::string::npos);
+        CHECK(streamed.find("[DONE]") != std::string::npos);
+        forwarder.no_done = false;
+
+        // [DONE] with no content at all: explicit error
+        // chunk before the terminator.
+        forwarder.done_empty = true;
+        streamed.clear();
+        auto r4 = core.handle(stream_req, on_head, on_chunk);
+        CHECK(r4.streamed);
+        CHECK(streamed.find("generation_empty") !=
+              std::string::npos);
+        CHECK(streamed.find("generation_empty") <
+              streamed.find("[DONE]"));
+        forwarder.done_empty = false;
+
+        // Non-streaming 200 with an empty body is an error,
+        // not a silent empty answer.
+        forwarder.empty_body = true;
+        auto r5 = core.handle(
+            chatRequest("gemma-4-e4b-ov", "hello"), nullptr,
+            nullptr);
+        CHECK(r5.status == 502);
+        CHECK(r5.body.find("backend_empty_response") !=
+              std::string::npos);
+        forwarder.empty_body = false;
     }
 
     std::cout << passed << "/" << total << " passed\n";
