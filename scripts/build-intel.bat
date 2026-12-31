@@ -9,7 +9,10 @@ setlocal
 cd /d %~dp0..
 where icx-cl >nul 2>nul || (echo icx-cl not found. Open the Intel oneAPI command prompt first. & exit /b 1)
 where nmake >nul 2>nul || (echo nmake not found. Open the Visual Studio / oneAPI command prompt first. & exit /b 1)
-cmake -S . -B build-intel -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icx-cl || exit /b 1
+rem Extra arguments are passed to CMake configure, e.g.
+rem   scripts\build-intel.bat -DMODEL_ROUTER_OPENVINO=ON -DCMAKE_PREFIX_PATH=C:\ai\openvino_genai\runtime\cmake
+rem For OpenVINO, the dedicated *-openvino.bat is easier.
+cmake -S . -B build-intel -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=icx-cl %* || exit /b 1
 cmake --build build-intel || exit /b 1
 ctest --test-dir build-intel --output-on-failure || exit /b 1
 echo OK: build-intel\model-router.exe

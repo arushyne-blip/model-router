@@ -38,27 +38,91 @@ Gemma 4そのものはOpenVINO専用モデルではありません。OpenVINO IR
 ## ビルド
 
 既定はOpenVINO GenAIなしでビルドされます。その場合
-`openvino-backend` はスタブエンジンになり、起動時に理由を出して
-止まります。OpenAI互換の変換とテストはこの形でも確認できます。
+`openvino-backend` はスタブエンジンになり、起動時に
+「built without OpenVINO GenAI; rebuild with -DMODEL_ROUTER_OPENVINO=ON」と理由を出して止まります。
+OpenAI互換の変換とテストはこの形でも確認できます。
 
-実エンジンを使う場合は、OpenVINO GenAI C++パッケージを入れ、
-同梱のsetupvarsを読み込むか、`CMAKE_PREFIX_PATH` で場所を示して
-から有効化します。
+実エンジンには追加インストールが要ります。OpenVINO GenAIの
+C++パッケージ（アーカイブ版。OpenVINO RuntimeとTokenizersを
+含みます）を入手してください。pip版はPython用なので、
+このC++ビルドの代わりにはなりません。
 
-Windows（コマンドプロンプト）:
+### 配置（Windows、`C:\ai` の例）
+
+アーカイブを展開し、余分な入れ子フォルダを作らず、
+`setupvars.bat` が直下に来る形にします。展開ツールによっては
+`openvino_genai_windows_<版>_x86_64` のようなフォルダが
+もう一段できるので、その中身を `C:\ai\openvino_genai` へ
+移してください。
 
 ```
-call <OpenVINO GenAIの場所>\setupvars.bat
-cmake -S . -B build-vs2019 -G "Visual Studio 16 2019" -A x64 -T v142 -DMODEL_ROUTER_OPENVINO=ON
-cmake --build build-vs2019 --config Release
-ctest --test-dir build-vs2019 -C Release --output-on-failure
+C:\ai\openvino_genai\setupvars.bat
+C:\ai\openvino_genai\runtime\cmake\OpenVINOGenAIConfig.cmake
+C:\ai\openvino_genai\runtime\bin\intel64\Release\*.dll
+C:\ai\model-router.exe
+C:\ai\openvino-backend.exe
+C:\ai\model-router.ini
+C:\ai\models\gemma-4-e4b-int4-ov\   （モデルファイル一式）
+C:\ai\models\gemma-4-12b-int4-ov\   （モデルファイル一式）
+```
+
+### その後（Windows）
+
+専用バッチを実行します。バッチが `setupvars.bat` を
+読み込み、`-DMODEL_ROUTER_OPENVINO=ON` と
+`-DCMAKE_PREFIX_PATH=C:\ai\openvino_genai\runtime\cmake`
+（あわせて `OpenVINOGenAI_DIR` も同じ場所）をCMakeへ渡します。
+パスを渡さないと、CMakeは `find_package(OpenVINOGenAI)` で
+パッケージを見つけられません。配置が違う場合はフォルダを
+引数で渡します（環境変数 `OPENVINO_GENAI_DIR` でも可）。
+
+```
+scripts\build-vs2019-openvino.bat
+rem 別の場所に置いた場合:
+scripts\build-vs2019-openvino.bat D:\path\to\openvino_genai
+rem Intelコンパイラ（oneAPIコマンドプロンプトから）:
+scripts\build-intel-openvino.bat
+```
+
+成果物は `build-vs2019-openvino\Release\model-router.exe` と
+`build-vs2019-openvino\Release\openvino-backend.exe` です
+（Intel版は `build-intel-openvino\`）。両方を `C:\ai` へ
+写して使います。スタブ版のビルドフォルダとは分けてあるので、
+古いスタブが混ざることはありません。
+
+手で打つ場合は次の形です。既存バッチへ引数を渡す形も使えます。
+
+```
+call C:\ai\openvino_genai\setupvars.bat
+cmake -S . -B build-vs2019-openvino -G "Visual Studio 16 2019" -A x64 -T v142 -DMODEL_ROUTER_OPENVINO=ON -DCMAKE_PREFIX_PATH=C:\ai\openvino_genai\runtime\cmake
+cmake --build build-vs2019-openvino --config Release
+ctest --test-dir build-vs2019-openvino -C Release --output-on-failure
+rem または:
+scripts\build-vs2019.bat -DMODEL_ROUTER_OPENVINO=ON -DCMAKE_PREFIX_PATH=C:\ai\openvino_genai\runtime\cmake
+```
+
+CMakeプリセット `vs2019-openvino` / `intel-openvino`
+（CMake 3.21以降）も同じ配置を前提にしています。
+
+### 実行時のDLL
+
+ビルドできても、実行時にOpenVINOのDLLが見つからないと
+`openvino-backend.exe` は起動できません。`C:\ai` で
+ルーターを起動するコマンドプロンプトで先に次を実行するか、
+`C:\ai\openvino_genai\runtime\bin\intel64\Release` を
+PATHへ追加してください（`setupvars.bat` はTBB等の場所も
+あわせて通します）。
+
+```
+call C:\ai\openvino_genai\setupvars.bat
+C:\ai\model-router.exe C:\ai\model-router.ini
 ```
 
 Linux:
 
 ```
 source <OpenVINO GenAIの場所>/setupvars.sh
-cmake -S . -B build -DMODEL_ROUTER_OPENVINO=ON
+cmake -S . -B build -DMODEL_ROUTER_OPENVINO=ON -DCMAKE_PREFIX_PATH=<OpenVINO GenAIの場所>/runtime/cmake
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```

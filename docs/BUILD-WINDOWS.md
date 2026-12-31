@@ -98,6 +98,41 @@ cmake --build build-vs2019-intel --config Release
 
 名前が合わない場合は、上のicx-cl＋NMakeの形が版に依存せず確実です。
 
+## C. OpenVINO GenAI実エンジン付き
+
+追加でOpenVINO GenAIのC++パッケージ（アーカイブ版）が
+要ります。pip版だけではC++ビルドには使えません。配置は
+`C:\ai` を基準に次の形です。アーカイブを展開し、余分な
+入れ子フォルダを作らず、`setupvars.bat` が直下に来るように
+してください。
+
+```
+C:\ai\openvino_genai\setupvars.bat
+C:\ai\openvino_genai\runtime\cmake\OpenVINOGenAIConfig.cmake
+C:\ai\openvino_genai\runtime\bin\intel64\Release\*.dll
+```
+
+その後は専用バッチを実行します。バッチが `setupvars.bat` を
+読み込み、`-DMODEL_ROUTER_OPENVINO=ON` と
+`-DCMAKE_PREFIX_PATH=C:\ai\openvino_genai\runtime\cmake`
+をCMakeへ渡します。配置が違う場合はフォルダを引数で渡します。
+
+```
+scripts\build-vs2019-openvino.bat
+scripts\build-vs2019-openvino.bat D:\path\to\openvino_genai
+rem Intelコンパイラ（oneAPIコマンドプロンプトから）:
+scripts\build-intel-openvino.bat
+```
+
+成果物は `build-vs2019-openvino\Release\`（Intel版は
+`build-intel-openvino\`）の `model-router.exe` と
+`openvino-backend.exe` で、`C:\ai` へ写して使います。
+実行時はDLLが要るため、起動するコマンドプロンプトで先に
+`call C:\ai\openvino_genai\setupvars.bat` を実行するか、
+`C:\ai\openvino_genai\runtime\bin\intel64\Release` を
+PATHへ追加してください。詳しくは [OPENVINO.md](OPENVINO.md)
+を見てください。
+
 ## 動作確認
 
 ```
@@ -117,3 +152,8 @@ http://127.0.0.1:8090/v1/chat/completions）で待ち受けます。
   VS2019同梱CMakeはMSVCビルド用に残して構いません。
 - 文字化け: ソースはUTF-8で、`/utf-8` 付きです。コンソール表示が
   化ける場合は `chcp 65001` を先に実行してください。
+- 「built without OpenVINO GenAI; rebuild with -DMODEL_ROUTER_OPENVINO=ON」と出る: スタブ版をビルドして
+  います。上のCの専用バッチでビルドし直してください。
+- `OpenVINOGenAI` が見つからない: 配置が入れ子になっていないか
+  （`C:\ai\openvino_genai\setupvars.bat` が直下にあるか）と、
+  `CMAKE_PREFIX_PATH` が渡っているかを確認してください。

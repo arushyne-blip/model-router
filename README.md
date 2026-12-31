@@ -148,8 +148,44 @@ FTS5 trigramは、SQLiteの全文検索で本文を3文字ずつ重ねて
 明示エラーにします。
 
 既定はOpenVINO GenAIなしでビルドされ、スタブエンジンが
-理由を出して止まります。実エンジンは対象機で
-`-DMODEL_ROUTER_OPENVINO=ON` として有効化します。詳しくは
+理由を出して止まります（「built without OpenVINO GenAI; rebuild with -DMODEL_ROUTER_OPENVINO=ON」と
+出るのはこの形です）。実エンジンには追加でOpenVINO GenAIの
+C++パッケージ（アーカイブ版。OpenVINO RuntimeとTokenizersを
+含みます）が要ります。pip版だけではC++ビルドには使えません。
+
+配置は `C:\ai` を基準に次の形です。アーカイブを展開し、
+余分な入れ子フォルダを作らず、`setupvars.bat` が直下に
+来るようにしてください。
+
+```
+C:\ai\openvino_genai\setupvars.bat
+C:\ai\openvino_genai\runtime\cmake\OpenVINOGenAIConfig.cmake
+C:\ai\openvino_genai\runtime\bin\intel64\Release\*.dll
+C:\ai\model-router.exe
+C:\ai\openvino-backend.exe
+C:\ai\model-router.ini
+C:\ai\models\gemma-4-12b-int4-ov\   （モデルファイル一式）
+```
+
+その後は専用バッチを実行するだけです。バッチが
+`setupvars.bat` を読み込み、`-DMODEL_ROUTER_OPENVINO=ON` と
+`-DCMAKE_PREFIX_PATH=C:\ai\openvino_genai\runtime\cmake` を
+CMakeへ渡します（パスを渡さないとCMakeはパッケージを
+見つけられません）。
+
+```
+scripts\build-vs2019-openvino.bat
+rem 別の場所に置いた場合:
+scripts\build-vs2019-openvino.bat D:\path\to\openvino_genai
+```
+
+成果物は `build-vs2019-openvino\Release\model-router.exe` と
+`build-vs2019-openvino\Release\openvino-backend.exe` で、
+`C:\ai` へ写して使います。実行時もDLLが要るため、
+`C:\ai\model-router.exe` を起動するコマンドプロンプトで先に
+`call C:\ai\openvino_genai\setupvars.bat` を実行するか、
+`C:\ai\openvino_genai\runtime\bin\intel64\Release` をPATHへ
+追加してください。詳しくは
 [docs/OPENVINO.md](docs/OPENVINO.md) を見てください。
 
 ### 認証（任意・標準は無効）
@@ -255,8 +291,12 @@ ctest --test-dir build-vs2019 -C Release --output-on-failure
 ```
 
 成果物は `build-vs2019\Release\model-router.exe` です。
-詳しくは [docs/BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md) を
-見てください。
+OpenVINO実エンジン付きでビルドする場合は、上の配置の上で
+`scripts\build-vs2019-openvino.bat` を使います（成果物は
+`build-vs2019-openvino\Release\`）。既存バッチへ直接
+`scripts\build-vs2019.bat -DMODEL_ROUTER_OPENVINO=ON -DCMAKE_PREFIX_PATH=C:\ai\openvino_genai\runtime\cmake`
+と渡す形も使えます。詳しくは
+[docs/BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md) を見てください。
 
 ### Windows: Intelコンパイラ（oneAPI DPC++/C++、icx-cl）
 
@@ -275,8 +315,12 @@ cmake --build build-intel
 ctest --test-dir build-intel --output-on-failure
 ```
 
-CMakeプリセット `vs2019-x64` と `intel-nmake` もあります
-（CMake 3.21以降）。
+IntelコンパイラでOpenVINO実エンジン付きにする場合は
+`scripts\build-intel-openvino.bat` を使います。
+CMakeプリセット `vs2019-x64`、`intel-nmake`、
+`vs2019-openvino`、`intel-openvino` もあります
+（CMake 3.21以降。OpenVINO用プリセットは
+`C:\ai\openvino_genai` 配置を前提にしています）。
 
 なお、実物のVisual Studio 2019とIntelコンパイラでのビルドは
 まだ未確認です。対象機で最初に試すときは、どちらか1つだけを
