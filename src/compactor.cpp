@@ -74,26 +74,23 @@ CompactResult compact(ArcStore& store, std::vector<Message> msgs,
             return;
         }
         auto put = store.put("bundle", bundle);
+        std::string system_text;
         if (put.ok)
         {
             r.stored++;
             auto e = store.get(put.id);
             // Do not replace if the citation is not shorter.
             std::string cite = e ? citation(*e) : "";
-            out.push_back({"system",
-                           (out.empty() ? header : "") +
-                               (cite.size() < bundle.size() ? cite : bundle),
-                           "",
-                           false});
+            system_text = (r.system_messages.empty() ? header : "") +
+                          (cite.size() < bundle.size() ? cite : bundle);
         }
         else
         {
             // Secret or collision: omit body, keep an explicit marker.
-            out.push_back({"system",
-                           "[ARC omitted: " + put.error + "]",
-                           "",
-                           false});
+            system_text = "[ARC omitted: " + put.error + "]";
         }
+        r.system_messages.push_back(system_text);
+        out.push_back({"system", system_text, "", false});
         bundle.clear();
     };
 
@@ -111,6 +108,7 @@ CompactResult compact(ArcStore& store, std::vector<Message> msgs,
     }
     flush();
 
+    r.kept_recent = msgs.size() - split;
     for (size_t i = split; i < msgs.size(); i++)
     {
         out.push_back(msgs[i]);

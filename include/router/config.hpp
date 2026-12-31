@@ -7,11 +7,13 @@ namespace router
 {
 
 // INI-like config, no external dependencies:
+//   [router] host=127.0.0.1 port=8090 ...
 //   [device] vram_gb=12 ...
 //   [auth] enabled=false api_key_env=MODEL_ROUTER_API_KEY
 //   [model:ID] backend=maya|llama|openvino|external command=... port=...
 struct Config
 {
+    RouterSpec router;
     DeviceBudget device;
     AuthSpec auth; // disabled by default
     std::vector<ModelSpec> models;

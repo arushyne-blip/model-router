@@ -2,11 +2,16 @@
 #include "router/compactor.hpp"
 #include "router/config.hpp"
 #include "router/openai.hpp"
+#include "router/json.hpp"
 #include "router/openvino_backend.hpp"
+#include "router/router_server.hpp"
 #include "router/switcher.hpp"
 #include <iostream>
 #include <string>
 #include <memory>
+#include <set>
+#include <thread>
+#include <chrono>
 #include <vector>
 
 using namespace router;
@@ -92,6 +97,116 @@ public:
 private:
     bool loaded_ = false;
 };
+
+// Fake backend process + forwarder for router core tests.
+// Records start/stop order so same-port exclusive switching
+// (stop E4B, then start 12B on the same port) is verified.
+class FakeBackend : public BackendProcess
+{
+public:
+    bool start(const ModelSpec& spec, std::string& error) override
+    {
+        events.push_back("start:" + spec.id);
+        if (fail_start)
+        {
+            error = "fake start failure";
+            return false;
+        }
+        running.insert(spec.id);
+        error.clear();
+        return true;
+    }
+    bool stop(const ModelSpec& spec, std::string& error) override
+    {
+        events.push_back("stop:" + spec.id);
+        running.erase(spec.id);
+        error.clear();
+        return true;
+    }
+    bool healthy(const ModelSpec& spec) override
+    {
+        return running.count(spec.id) != 0;
+    }
+    bool warmup(const ModelSpec&, std::string& error) override
+    {
+        error.clear();
+        return true;
+    }
+    std::vector<std::string> events;
+    std::set<std::string> running;
+    bool fail_start = false;
+};
+
+class FakeForwarder : public Forwarder
+{
+public:
+    bool forward(
+        const ModelSpec& spec, const std::string& body,
+        const std::function<bool(int, const std::string&)>& on_head,
+        const std::function<bool(const std::string&)>& on_chunk,
+        HttpClientResult& result) override
+    {
+        last_model = spec.id;
+        last_body = body;
+        if (delay_ms > 0)
+        {
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(delay_ms));
+        }
+        result.ok = true;
+        result.status = 200;
+        result.content_type = "application/json";
+        if (on_head && on_chunk &&
+            body.find("\"stream\":true") != std::string::npos)
+        {
+            result.streamed = on_head(200, "text/event-stream");
+            if (result.streamed)
+            {
+                on_chunk("data: {\"echo\":\"" + spec.id +
+                         "\"}\n\n");
+                on_chunk("data: [DONE]\n\n");
+                return true;
+            }
+        }
+        result.body = "{\"model\":\"" + spec.id +
+                      "\",\"choices\":[{\"message\":{"
+                      "\"role\":\"assistant\","
+                      "\"content\":\"ok\"}}]}";
+        return true;
+    }
+    std::string last_model;
+    std::string last_body;
+    int delay_ms = 0;
+};
+
+static HttpRequest chatRequest(const std::string& model,
+                               const std::string& content)
+{
+    HttpRequest request;
+    request.method = "POST";
+    request.path = "/v1/chat/completions";
+    request.body = "{\"model\":\"" + model +
+                   "\",\"messages\":[{\"role\":\"user\","
+                   "\"content\":\"" +
+                   content + "\"}]}";
+    return request;
+}
+
+static Config twoModelConfig()
+{
+    Config cfg;
+    cfg.device.vram_gb = 12;
+    cfg.device.ram_gb = 48;
+    ModelSpec e4b = spec("gemma-4-e4b-ov", Backend::OpenVino, 5, 2);
+    e4b.port = 8084; // same port: exclusive, no coexist entry
+    e4b.command = "openvino-backend --model-id gemma-4-e4b-ov";
+    ModelSpec b12 = spec("gemma-4-12b-ov", Backend::OpenVino, 9, 2);
+    b12.port = 8084;
+    b12.command = "openvino-backend --model-id gemma-4-12b-ov";
+    cfg.models = {e4b, b12};
+    return cfg;
+}
+
 
 int main()
 {
@@ -324,6 +439,194 @@ int main()
         CHECK(cfg.models[0].backend == Backend::OpenVino);
         CHECK(cfg.models[0].ov_device == "GPU");
         CHECK(cfg.models[0].model_dir == "<model-dir>");
+    }
+
+
+    // Router core: same-port exclusive E4B -> 12B switching.
+    // No port change is needed; stop must precede start.
+    {
+        FakeBackend backend;
+        FakeForwarder forwarder;
+        RouterCore core(twoModelConfig(), backend, forwarder, "");
+        auto r1 = core.handle(chatRequest("gemma-4-e4b-ov", "hi"),
+                              nullptr, nullptr);
+        CHECK(r1.status == 200);
+        CHECK(backend.events.size() == 1 &&
+              backend.events[0] == "start:gemma-4-e4b-ov");
+        auto r2 = core.handle(chatRequest("gemma-4-12b-ov", "hi"),
+                              nullptr, nullptr);
+        CHECK(r2.status == 200);
+        CHECK(backend.events.size() == 3 &&
+              backend.events[1] == "stop:gemma-4-e4b-ov" &&
+              backend.events[2] == "start:gemma-4-12b-ov");
+        CHECK(backend.running.size() == 1);
+        // Unknown model and health/models surface
+        CHECK(core.handle(chatRequest("nope", "hi"), nullptr,
+                          nullptr)
+                  .status == 404);
+        HttpRequest health;
+        health.method = "GET";
+        health.path = "/health";
+        auto h = core.handle(health, nullptr, nullptr);
+        CHECK(h.status == 200 &&
+              h.body.find("gemma-4-12b-ov") !=
+                  std::string::npos);
+        HttpRequest models;
+        models.method = "GET";
+        models.path = "/v1/models";
+        auto m = core.handle(models, nullptr, nullptr);
+        CHECK(m.status == 200 &&
+              m.body.find("gemma-4-e4b-ov") != std::string::npos &&
+              m.body.find("gemma-4-12b-ov") != std::string::npos);
+        // Streaming passes through
+        std::string streamed;
+        HttpRequest stream_req =
+            chatRequest("gemma-4-12b-ov", "hi");
+        stream_req.body =
+            "{\"model\":\"gemma-4-12b-ov\",\"stream\":true,"
+            "\"messages\":[{\"role\":\"user\","
+            "\"content\":\"hi\"}]}";
+        auto on_head = [](int, const std::string&)
+        {
+            return true;
+        };
+        auto on_chunk = [&streamed](const std::string& chunk)
+        {
+            streamed += chunk;
+            return true;
+        };
+        auto rs = core.handle(stream_req, on_head, on_chunk);
+        CHECK(rs.status == 200 && rs.streamed);
+        CHECK(streamed.find("[DONE]") != std::string::npos);
+    }
+
+    // Router core: generation is never interrupted. A competing
+    // same-port request gets 503 + pending, then the switch
+    // runs after the generation finishes.
+    {
+        FakeBackend backend;
+        FakeForwarder forwarder;
+        forwarder.delay_ms = 400;
+        RouterCore core(twoModelConfig(), backend, forwarder, "");
+        RouterResponse first;
+        std::thread worker(
+            [&]()
+            {
+                first = core.handle(
+                    chatRequest("gemma-4-e4b-ov", "slow"),
+                    nullptr, nullptr);
+            });
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(100));
+        auto competing = core.handle(
+            chatRequest("gemma-4-12b-ov", "hi"), nullptr, nullptr);
+        CHECK(competing.status == 503);
+        CHECK(competing.retry_after_sec > 0);
+        worker.join();
+        CHECK(first.status == 200);
+        // Pending switch runs in the background; wait for it.
+        for (int i = 0; i < 50 &&
+                        backend.running.count("gemma-4-12b-ov") ==
+                            0;
+             i++)
+        {
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(100));
+        }
+        CHECK(backend.running.count("gemma-4-12b-ov") == 1);
+        CHECK(backend.running.count("gemma-4-e4b-ov") == 0);
+    }
+
+    // Router core: auth optional, disabled by default
+    {
+        FakeBackend backend;
+        FakeForwarder forwarder;
+        Config cfg = twoModelConfig();
+        cfg.auth.enabled = true;
+        RouterCore core(cfg, backend, forwarder, "test-key");
+        CHECK(core.handle(chatRequest("gemma-4-e4b-ov", "hi"),
+                          nullptr, nullptr)
+                  .status == 401);
+        HttpRequest ok_req = chatRequest("gemma-4-e4b-ov", "hi");
+        ok_req.headers["authorization"] = "Bearer test-key";
+        CHECK(core.handle(ok_req, nullptr, nullptr).status ==
+              200);
+        HttpRequest health;
+        health.method = "GET";
+        health.path = "/health";
+        CHECK(core.handle(health, nullptr, nullptr).status ==
+              200); // health stays open
+    }
+
+    // Router core: compaction rewrites messages, tools survive
+    {
+        FakeBackend backend;
+        FakeForwarder forwarder;
+        Config cfg = twoModelConfig();
+        cfg.models[0].arc_budget = 2000;
+        RouterCore core(cfg, backend, forwarder, "");
+        std::string body =
+            "{\"model\":\"gemma-4-e4b-ov\","
+            "\"tools\":[{\"type\":\"function\","
+            "\"function\":{\"name\":\"lookup\"}}],"
+            "\"messages\":[";
+        for (int i = 0; i < 40; i++)
+        {
+            body += "{\"role\":\"user\",\"content\":\"" +
+                    std::string(300, 'x') + "\"},";
+        }
+        body += "{\"role\":\"user\",\"content\":\"last\"}]}";
+        HttpRequest request;
+        request.method = "POST";
+        request.path = "/v1/chat/completions";
+        request.body = body;
+        auto r = core.handle(request, nullptr, nullptr);
+        CHECK(r.status == 200);
+        CHECK(forwarder.last_body.find("lookup") !=
+              std::string::npos); // tools preserved
+        CHECK(forwarder.last_body.find("[ARC arc:") !=
+              std::string::npos); // citation injected
+        CHECK(forwarder.last_body.find("last") !=
+              std::string::npos); // recent suffix kept
+        CHECK(forwarder.last_body.size() < body.size());
+        // ARC endpoints see the stored bundle
+        HttpRequest stats;
+        stats.method = "GET";
+        stats.path = "/arc/stats";
+        auto st = core.handle(stats, nullptr, nullptr);
+        CHECK(st.status == 200 &&
+              st.body.find("\"entries\":0") == std::string::npos);
+    }
+
+    // Config: [router] section
+    {
+        ConfigParser parser;
+        Config cfg;
+        std::string error;
+        bool ok = parser.parse(
+            "[router]\nhost=127.0.0.1\nport=8090\n"
+            "startup_timeout_sec=600\nlog_dir=logs\n"
+            "[model:gemma-4-12b-ov]\nbackend=openvino\n"
+            "port=8084\n",
+            cfg, error);
+        CHECK(ok);
+        CHECK(cfg.router.port == 8090);
+        CHECK(cfg.router.startup_timeout_sec == 600);
+        CHECK(cfg.router.log_dir == "logs");
+    }
+
+    // JSON: unknown fields survive a round trip
+    {
+        JsonCodec codec;
+        Json root;
+        std::string error;
+        CHECK(codec.parse(
+            "{\"tools\":[{\"name\":\"t\"}],\"n\":1.50,"
+            "\"s\":\"a\\nb\"}",
+            root, error));
+        std::string out = codec.serialize(root);
+        CHECK(out.find("tools") != std::string::npos);
+        CHECK(out.find("1.50") != std::string::npos);
     }
 
     std::cout << passed << "/" << total << " passed\n";

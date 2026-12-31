@@ -32,6 +32,13 @@ struct CompactResult
     int after_tokens = 0;
     std::string trigger; // "" | "physical_budget" | "over_128k"
     size_t stored = 0;
+    // When compaction ran: messages[0..system_messages) are ARC
+    // citation system messages, the last kept_recent entries are
+    // the untouched recent suffix. Callers that forward the
+    // original JSON keep the suffix objects verbatim (tool_call_id
+    // and friends survive) and prepend system_messages.
+    std::vector<std::string> system_messages;
+    size_t kept_recent = 0;
     std::string error; // explicit, never send overflow silently
 };
 

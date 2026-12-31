@@ -1,6 +1,6 @@
 # Linuxビルド手順（GCC / Clang、Make）
 
-2026-12-31 準備版。対象はC++骨格（標準ライブラリのみ、C++17）。
+2026-12-31 準備版。対象はC++17・標準ライブラリのみです。
 外部ライブラリへの依存はないので、コンパイラとCMakeと
 GNU Makeでビルドできます。生成系は環境依存を避けるためMakeに絞っています。Jetson（aarch64）でも
 同じ手順です。
@@ -109,11 +109,13 @@ cmake --build build-icpx --parallel
 ## 動作確認
 
 ```
-./build-linux-gcc/model-router config/router.example.ini
+./build-linux-gcc/model-router config/model-router.example.ini --check
 ```
 
-設定例のルーティング表が表示されれば起動確認は終わりです
-（HTTPサーバーとバックエンド起動は骨格の範囲外で、まだ入りません）。
+設定例のルーティング表が表示されれば設定確認は終わりです。
+`--check` を付けなければ常駐し、入口（既定
+http://127.0.0.1:8090/v1/chat/completions）で待ち受けます。
+実運用では設定例を写して `model-router.ini` として使います。
 
 ## つまずきやすい所
 

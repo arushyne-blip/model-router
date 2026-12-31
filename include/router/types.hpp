@@ -41,6 +41,20 @@ struct AuthSpec
     std::string api_key_env = "MODEL_ROUTER_API_KEY";
 };
 
+// Router entrance itself. Backends listen on their own ports;
+// clients talk to this one. Same-port exclusive models (for
+// example Gemma 4 E4B and 12B on one OpenVINO port) are fine:
+// switching stops the loaded one and waits for the port to be
+// released before starting the next.
+struct RouterSpec
+{
+    std::string host = "127.0.0.1";
+    int port = 8090;
+    int startup_timeout_sec = 600; // Maya on HDD can take minutes
+    int stop_timeout_sec = 30;
+    std::string log_dir = "logs"; // backend logs; "" = inherit console
+};
+
 struct DeviceBudget
 {
     double vram_gb = 12;  // e.g. Intel Arc B580

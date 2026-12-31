@@ -1,0 +1,568 @@
+#include "router/process.hpp"
+#include "router/http.hpp"
+#include "router/json.hpp"
+#include <chrono>
+#include <cstring>
+#include <vector>
+#include <cstdio>
+#include <exception>
+#include <filesystem>
+#include <iostream>
+#include <new>
+#include <thread>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <csignal>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace router
+{
+namespace
+{
+
+bool isPlaceholder(const std::string& command)
+{
+    return command.empty() ||
+           command.find('<') != std::string::npos;
+}
+
+std::string logPathFor(const std::string& log_dir,
+                       const std::string& id)
+{
+    std::string safe = id;
+    for (char& c : safe)
+    {
+        bool ok = (c >= 'a' && c <= 'z') ||
+                  (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                  c == '.';
+        if (!ok)
+        {
+            c = '_';
+        }
+    }
+    return (std::filesystem::path(log_dir) / (safe + ".log"))
+        .string();
+}
+
+void sleepMs(int ms)
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+} // namespace
+
+struct ProcessBackend::Child
+{
+#if defined(_WIN32)
+    HANDLE process = nullptr;
+    HANDLE job = nullptr;
+#else
+    pid_t pid = -1;
+#endif
+    bool adopted = false;
+};
+
+ProcessBackend::ProcessBackend(std::string log_dir,
+                               int startup_timeout_sec,
+                               int stop_timeout_sec)
+    : log_dir_(std::move(log_dir)),
+      startup_timeout_sec_(startup_timeout_sec),
+      stop_timeout_sec_(stop_timeout_sec)
+{
+}
+
+ProcessBackend::~ProcessBackend()
+{
+    stopAll();
+}
+
+bool ProcessBackend::healthy(const ModelSpec& spec)
+{
+    if (spec.port <= 0)
+    {
+        return false;
+    }
+    HttpClientResult result;
+    bool ok = httpClientRequest("127.0.0.1", spec.port, "GET",
+                                spec.health_path, "",
+                                "application/json", 2, nullptr,
+                                nullptr, result);
+    return ok && result.status >= 200 && result.status < 300;
+}
+
+bool ProcessBackend::identityMatches(const ModelSpec& spec,
+                                     std::string& reported) const
+{
+    reported = "";
+    if (spec.backend != Backend::OpenVino)
+    {
+        return true; // llama.cpp/Maya report paths or other ids
+    }
+    HttpClientResult result;
+    bool ok = httpClientRequest("127.0.0.1", spec.port, "GET",
+                                "/v1/models", "",
+                                "application/json", 2, nullptr,
+                                nullptr, result);
+    if (!ok || result.status != 200)
+    {
+        return true; // no identity to check against
+    }
+    JsonCodec codec;
+    Json root;
+    std::string error;
+    if (!codec.parse(result.body, root, error))
+    {
+        return true;
+    }
+    const Json* data = root.find("data");
+    if (data == nullptr || data->type != Json::Type::Array ||
+        data->items.empty())
+    {
+        return true;
+    }
+    reported = data->items[0].stringField("id");
+    return reported.empty() || reported == spec.id;
+}
+
+bool ProcessBackend::processExited(const std::string& id) const
+{
+    auto it = children_.find(id);
+    if (it == children_.end() || it->second->adopted)
+    {
+        return false;
+    }
+#if defined(_WIN32)
+    DWORD code = 0;
+    if (GetExitCodeProcess(it->second->process, &code) == 0)
+    {
+        return true;
+    }
+    return code != STILL_ACTIVE;
+#else
+    int status = 0;
+    pid_t rc = waitpid(it->second->pid, &status, WNOHANG);
+    return rc == it->second->pid || rc < 0;
+#endif
+}
+
+bool ProcessBackend::waitHealthy(const ModelSpec& spec,
+                                 std::string& error)
+{
+    auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::seconds(startup_timeout_sec_);
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        if (healthy(spec))
+        {
+            std::string reported;
+            if (!identityMatches(spec, reported))
+            {
+                error = "port " + std::to_string(spec.port) +
+                        " serves model '" + reported +
+                        "' but '" + spec.id +
+                        "' was requested; stop the other "
+                        "same-port backend first";
+                return false;
+            }
+            error.clear();
+            return true;
+        }
+        if (processExited(spec.id))
+        {
+            error = "backend process for " + spec.id +
+                    " exited during startup; see its log" +
+                    (log_dir_.empty()
+                         ? std::string("")
+                         : " (" +
+                               logPathFor(log_dir_, spec.id) +
+                               ")");
+            return false;
+        }
+        sleepMs(500);
+    }
+    error = "backend " + spec.id + " did not become healthy on " +
+            "127.0.0.1:" + std::to_string(spec.port) +
+            spec.health_path + " within " +
+            std::to_string(startup_timeout_sec_) + "s";
+    return false;
+}
+
+bool ProcessBackend::start(const ModelSpec& spec,
+                           std::string& error)
+{
+    try
+    {
+        return startInternal(spec, error);
+    }
+    catch (const std::bad_alloc&)
+    {
+        throw;
+    }
+    catch (const std::exception& e)
+    {
+        error = e.what();
+        return false;
+    }
+}
+
+bool ProcessBackend::startInternal(const ModelSpec& spec,
+                                   std::string& error)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (children_.count(spec.id) != 0)
+    {
+        if (healthy(spec))
+        {
+            error.clear();
+            return true;
+        }
+        std::string stop_error;
+        stopInternal(spec, stop_error); // restart from clean state
+    }
+
+    // Already running (started by hand, or a same-port sibling)?
+    if (healthy(spec))
+    {
+        std::string reported;
+        if (!identityMatches(spec, reported))
+        {
+            error = "port " + std::to_string(spec.port) +
+                    " already serves model '" + reported +
+                    "' but '" + spec.id +
+                    "' was requested; same-port exclusive "
+                    "models must be stopped before switching";
+            return false;
+        }
+        Child* child = new Child();
+        child->adopted = true;
+        children_[spec.id] = child;
+        std::cerr << "[router] adopted running backend "
+                  << spec.id << " on port " << spec.port << "\n";
+        error.clear();
+        return true;
+    }
+
+    if (isPlaceholder(spec.command))
+    {
+        error = "no start command configured for " + spec.id +
+                " (command is empty or a <placeholder>) and "
+                "nothing healthy is listening on port " +
+                std::to_string(spec.port);
+        return false;
+    }
+
+    // Log file for the child, when a log directory is set.
+    std::string log_path;
+    if (!log_dir_.empty())
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(log_dir_, ec);
+        if (!ec)
+        {
+            log_path = logPathFor(log_dir_, spec.id);
+        }
+    }
+
+    Child* child = new Child();
+#if defined(_WIN32)
+    child->job = CreateJobObjectW(nullptr, nullptr);
+    if (child->job != nullptr)
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+        std::memset(&limits, 0, sizeof(limits));
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(child->job,
+                                JobObjectExtendedLimitInformation,
+                                &limits, sizeof(limits));
+    }
+    HANDLE log_handle = INVALID_HANDLE_VALUE;
+    if (!log_path.empty())
+    {
+        SECURITY_ATTRIBUTES security;
+        std::memset(&security, 0, sizeof(security));
+        security.nLength = sizeof(security);
+        security.bInheritHandle = TRUE;
+        log_handle = CreateFileA(log_path.c_str(),
+                                 FILE_APPEND_DATA,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &security, OPEN_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    STARTUPINFOA startup;
+    std::memset(&startup, 0, sizeof(startup));
+    startup.cb = sizeof(startup);
+    if (log_handle != INVALID_HANDLE_VALUE)
+    {
+        startup.dwFlags |= STARTF_USESTDHANDLES;
+        startup.hStdOutput = log_handle;
+        startup.hStdError = log_handle;
+        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    }
+    // cmd.exe /C so .bat launchers (START-MAYA.bat) work.
+    std::string command_line = "cmd.exe /C " + spec.command;
+    std::vector<char> mutable_command(command_line.begin(),
+                                      command_line.end());
+    mutable_command.push_back('\0');
+    PROCESS_INFORMATION info;
+    std::memset(&info, 0, sizeof(info));
+    BOOL created = CreateProcessA(
+        nullptr, mutable_command.data(), nullptr, nullptr,
+        log_handle != INVALID_HANDLE_VALUE ? TRUE : FALSE,
+        CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &startup,
+        &info);
+    if (log_handle != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(log_handle);
+    }
+    if (!created)
+    {
+        DWORD code = GetLastError();
+        if (child->job != nullptr)
+        {
+            CloseHandle(child->job);
+        }
+        delete child;
+        error = "CreateProcess failed for " + spec.id +
+                " (Windows error " + std::to_string(code) +
+                "): " + spec.command;
+        return false;
+    }
+    child->process = info.hProcess;
+    CloseHandle(info.hThread);
+    if (child->job != nullptr)
+    {
+        AssignProcessToJobObject(child->job, child->process);
+    }
+#else
+    int log_fd = -1;
+    if (!log_path.empty())
+    {
+        log_fd = open(log_path.c_str(),
+                      O_WRONLY | O_CREAT | O_APPEND, 0644);
+    }
+    pid_t pid = fork();
+    if (pid < 0)
+    {
+        if (log_fd >= 0)
+        {
+            close(log_fd);
+        }
+        delete child;
+        error = "fork failed for " + spec.id;
+        return false;
+    }
+    if (pid == 0)
+    {
+        setsid(); // own process group: stop kills the tree
+        if (log_fd >= 0)
+        {
+            dup2(log_fd, STDOUT_FILENO);
+            dup2(log_fd, STDERR_FILENO);
+            close(log_fd);
+        }
+        execl("/bin/sh", "sh", "-c", spec.command.c_str(),
+              static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    if (log_fd >= 0)
+    {
+        close(log_fd);
+    }
+    child->pid = pid;
+#endif
+    children_[spec.id] = child;
+    std::cerr << "[router] starting " << spec.id << ": "
+              << spec.command << "\n";
+
+    if (!waitHealthy(spec, error))
+    {
+        std::string stop_error;
+        stopInternal(spec, stop_error);
+        return false;
+    }
+    std::cerr << "[router] " << spec.id << " healthy on port "
+              << spec.port << "\n";
+    error.clear();
+    return true;
+}
+
+bool ProcessBackend::stop(const ModelSpec& spec,
+                          std::string& error)
+{
+    try
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return stopInternal(spec, error);
+    }
+    catch (const std::bad_alloc&)
+    {
+        throw;
+    }
+    catch (const std::exception& e)
+    {
+        error = e.what();
+        return false;
+    }
+}
+
+bool ProcessBackend::stopInternal(const ModelSpec& spec,
+                                  std::string& error)
+{
+    auto it = children_.find(spec.id);
+    if (it == children_.end())
+    {
+        error.clear();
+        return true; // nothing of ours to stop
+    }
+    Child* child = it->second;
+    children_.erase(it);
+
+    if (child->adopted)
+    {
+        delete child;
+        std::cerr << "[router] " << spec.id
+                  << " was adopted; leaving the process running "
+                     "(router did not start it)\n";
+        error.clear();
+        return true;
+    }
+
+    std::cerr << "[router] stopping " << spec.id << "\n";
+#if defined(_WIN32)
+    if (child->job != nullptr)
+    {
+        TerminateJobObject(child->job, 1);
+    }
+    else if (child->process != nullptr)
+    {
+        TerminateProcess(child->process, 1);
+    }
+    if (child->process != nullptr)
+    {
+        DWORD wait_ms =
+            static_cast<DWORD>(stop_timeout_sec_) * 1000;
+        WaitForSingleObject(child->process, wait_ms);
+        CloseHandle(child->process);
+    }
+    if (child->job != nullptr)
+    {
+        CloseHandle(child->job); // kill-on-close reaps leftovers
+    }
+#else
+    kill(-child->pid, SIGTERM);
+    auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::seconds(stop_timeout_sec_);
+    bool exited = false;
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        int status = 0;
+        pid_t rc = waitpid(child->pid, &status, WNOHANG);
+        if (rc == child->pid || rc < 0)
+        {
+            exited = true;
+            break;
+        }
+        sleepMs(100);
+    }
+    if (!exited)
+    {
+        kill(-child->pid, SIGKILL);
+        int status = 0;
+        waitpid(child->pid, &status, 0);
+    }
+    else
+    {
+        // Reap any group members that outlived the leader.
+        kill(-child->pid, SIGKILL);
+    }
+#endif
+    delete child;
+
+    // Same-port exclusive switching: the next backend can only
+    // bind once this port refuses connections.
+    auto port_deadline = std::chrono::steady_clock::now() +
+                         std::chrono::seconds(stop_timeout_sec_);
+    while (spec.port > 0 &&
+           tcpConnectable("127.0.0.1", spec.port, 200))
+    {
+        if (std::chrono::steady_clock::now() > port_deadline)
+        {
+            error = "port " + std::to_string(spec.port) +
+                    " is still accepting connections after "
+                    "stopping " +
+                    spec.id +
+                    "; another process may hold it";
+            return false;
+        }
+        sleepMs(200);
+    }
+    error.clear();
+    return true;
+}
+
+bool ProcessBackend::warmup(const ModelSpec& spec,
+                            std::string& error)
+{
+    if (spec.warmup_tokens <= 0)
+    {
+        error.clear();
+        return true;
+    }
+    // One tiny generation so KV/compute buffers materialize at
+    // startup; a peak that does not fit fails here, not later.
+    std::string body =
+        "{\"model\":\"" + spec.id +
+        "\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],"
+        "\"max_tokens\":1,\"stream\":false}";
+    HttpClientResult result;
+    bool ok = httpClientRequest("127.0.0.1", spec.port, "POST",
+                                "/v1/chat/completions", body,
+                                "application/json",
+                                startup_timeout_sec_, nullptr,
+                                nullptr, result);
+    if (!ok || result.status != 200)
+    {
+        error = "warmup generation failed for " + spec.id + ": " +
+                (ok ? "HTTP " + std::to_string(result.status)
+                    : result.error);
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
+void ProcessBackend::stopAll()
+{
+    std::vector<std::string> ids;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& entry : children_)
+        {
+            ids.push_back(entry.first);
+        }
+    }
+    for (const std::string& id : ids)
+    {
+        ModelSpec spec;
+        spec.id = id;
+        std::string error;
+        stop(spec, error);
+    }
+}
+
+bool ProcessBackend::startedByRouter(const std::string& id) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = children_.find(id);
+    return it != children_.end() && !it->second->adopted;
+}
+
+} // namespace router

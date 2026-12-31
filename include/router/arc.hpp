@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <mutex>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -54,6 +55,9 @@ public:
     size_t size() const override;
 
 private:
+    // The router serves connections on std::threads; all store
+    // operations are serialized here.
+    mutable std::mutex mutex_;
     std::vector<ArcEntry> entries_;
     uint64_t next_id_ = 1;
 };

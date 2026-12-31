@@ -71,7 +71,7 @@ CMakeは `find_package(OpenVINOGenAI)` で探し、
 ## 起動
 
 ```
-openvino-backend --model-id gemma4-e4b-ov --model-dir <model-dir> --device GPU --host 127.0.0.1 --port 8084
+openvino-backend --model-id gemma-4-e4b-ov --model-dir <model-dir> --device GPU --host 127.0.0.1 --port 8084
 ```
 
 - `--device` はOpenVINOのデバイス名です。B580は `GPU` を想定
@@ -83,7 +83,7 @@ openvino-backend --model-id gemma4-e4b-ov --model-dir <model-dir> --device GPU -
 
 設定例は
 [config/intel-b580.example.ini](../config/intel-b580.example.ini)
-の `gemma4-e4b-ov` です。ピーク値は未較正の目安なので、文脈
+の `gemma-4-e4b-ov` です。ピーク値は未較正の目安なので、文脈
 満杯時の実測で置き換えてください。
 
 ## 未確認事項

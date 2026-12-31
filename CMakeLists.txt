@@ -41,6 +41,10 @@ endif()
 find_package(Threads REQUIRED)
 
 add_library(router-core
+  src/json.cpp
+  src/http.cpp
+  src/process.cpp
+  src/router_server.cpp
   src/backend.cpp
   src/switcher.cpp
   src/arc.cpp
@@ -53,6 +57,9 @@ target_include_directories(router-core PUBLIC include)
 # Threads are std::thread when introduced; link the platform support
 # library through CMake instead of using platform thread APIs.
 target_link_libraries(router-core PUBLIC Threads::Threads)
+if(WIN32)
+  target_link_libraries(router-core PUBLIC ws2_32)
+endif()
 
 # Optional SQLite: if the amalgamation sources are placed in
 # third_party/sqlite3/ (sqlite3.c + sqlite3.h), build them together
@@ -109,9 +116,6 @@ target_link_libraries(model-router PRIVATE router-core)
 # OpenAI-compatible backend process for one small OpenVINO model.
 add_executable(openvino-backend src/openvino_main.cpp)
 target_link_libraries(openvino-backend PRIVATE router-core)
-if(WIN32)
-  target_link_libraries(openvino-backend PRIVATE ws2_32)
-endif()
 
 enable_testing()
 add_executable(test-router tests/test_router.cpp)

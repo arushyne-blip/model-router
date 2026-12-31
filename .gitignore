@@ -1,7 +1,7 @@
 build/
 build-*/
 *.ini
-!config/router.example.ini
+!config/model-router.example.ini
 !config/jetson.example.ini
 !config/intel-b580.example.ini
 *.db

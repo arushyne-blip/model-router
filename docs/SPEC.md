@@ -30,7 +30,7 @@ VS Code / Copilot / CLI
 +-----------+------------------------------+------------------+
             |                 |            |
      Mayaバックエンド   llama.cpp     OpenVINOバックエンド
-     (Qwen4-35B-A3B等、  バックエンド  (gemma4-e4b-ov等、
+     (Qwen4-35B-A3B等、  バックエンド  (gemma-4-e4b-ov等、
       VRAMに載らない分は (gemma4:12b等) IR変換済みの小さい
       RAM/SSDへ逃がす)                 モデル、8084番)
 ```
@@ -114,7 +114,7 @@ Addressable Recall Compaction formal-v1を参考にしていますが、
 - 監査ログ（本文・クエリ・秘密なし）。発動・保存・検索・呼び戻しを記録。
 - 自動呼び戻し（arc:N明示、キーワード上位件数を予算内で注入）。
 
-保存先はSQLite（1ファイル）。C++骨格では保存層をインターフェースにし、
+保存先はSQLite（1ファイル）。現在は保存層をインターフェースにし、
 まずメモリ実装で核を検証する。SQLiteソースは
 `third_party/sqlite3/` に公式配布のamalgamation
 （`sqlite3.c` と `sqlite3.h`）を置く形とし、両ファイルがあれば
@@ -167,7 +167,7 @@ ctx、arc_budget、arc_threshold、peak_vram_gb、peak_ram_gb、
 vision、warmup_tokens、coexist（同居可モデル）。
 認証は `[auth]` に enabled（標準false）と api_key_env を書く。
 
-設定例は config/router.example.ini（汎用）、
+設定例は config/model-router.example.ini（汎用）、
 config/jetson.example.ini（Jetson、統合メモリ・Forge同居）、
 config/intel-b580.example.ini（B580、Maya設定入り）。
 実コマンド・実パス・鍵は公開リポジトリに入れない。
@@ -182,13 +182,7 @@ MayaはWindowsで `START-MAYA.bat --backend intel --host 127.0.0.1
    （B580実機で確認。起動コマンドは設定例に記載済み）。
 2. 状態画面（どれが動いているか見られる表示）を付けるか。
 
-解決済み: 生成中の競合（503＋pending、2026-12-31決定）、
-認証（任意・標準無効、2026-12-31決定）、同居（既定は1つだけ、
-設定で明示した組み合わせのみ）、SQLite（`third_party/sqlite3/`
-にソースがあればビルド、無ければ走査へ退避）、
-リポジトリ名（model-router、privateで作成済み）、
-ライセンス（MIT、著作権表記 t.mizukami）。生成系は環境依存を
-避けるためVS2019／NMake／GNU Makeに絞る。
+生成系は環境依存を避けるためVS2019／NMake／GNU Makeに絞る。
 
 ## 8.1 制限事項
 
@@ -197,10 +191,29 @@ MayaはWindowsで `START-MAYA.bat --backend intel --host 127.0.0.1
 どうかの検証は試していない。認証は一応付けられる形で標準は無効
 であり、個人利用・LAN内の範囲で使う前提である。
 
-## 9. 骨格の範囲（今回準備したもの）
+## 9. 実装の範囲
 
 - 核の純粋ロジック: 切り替え調停、予算入場制限、ARC保存・引用・
   束ね・検索・grep・範囲呼び戻し、compaction、最終ガード、秘密拒否。
+- 常駐HTTPサーバー: OpenAI互換入口（stream対応）、
+  `/v1/models`、`/health`、`/arc/stats|search|recall`。
+  認証は任意・標準無効で、有効時は `/v1/*` と `/arc/*` に要求する。
+- バックエンドプロセス起動/停止/健康確認: commandを子プロセス
+  として起動し（Windowsはcmd.exe経由で.bat可、Job Objectで
+  ツリーごと停止。Linuxはsh経由、プロセスグループで停止）、
+  health_pathが応答するまで待つ。既に健康なバックエンドは
+  引き継いで使い、ルーターが起動していないものは止めない。
+  commandがプレースホルダの場合は、既に動いているものの引き継ぎ
+  だけを行い、無ければ明示エラーにする。
+- 同じポートの排他モデル（例: Gemma 4 E4Bと12B、どちらも
+  8084番）はポート変更不要。coexistを書かないことが排他の指定で、
+  切り替え時は停止後にポート解放を確認してから次を起動する。
+  OpenVINOバックエンドは `/v1/models` のidが一致しない場合、
+  同じポートの別モデルとして明示エラーにする。
+- 設定ファイル名は `model-router.ini` を標準とする
+  （例: `C:\ai\model-router.exe C:\ai\model-router.ini`）。
+  入口は `[router]` のhost/port（既定127.0.0.1:8090）。
+- SQLite保存は差し替え口だけ。ARCは現在メモリ保存で、
+  再起動で消える。
 - 標準ライブラリのみでビルドでき、テストで検証する。
-- HTTPサーバー、プロセス起動/停止、SQLite保存は差し替え口
-  （インターフェース）だけ用意し、実機確認後に実装する。
+  実物のVisual Studio 2019とIntelコンパイラでのビルドは未確認。

@@ -1,4 +1,4 @@
-# model-router（C++骨格）
+# model-router
 
 モデル名によってバックエンド（Project Maya / llama.cpp /
 OpenVINO）を切り替える、
@@ -11,9 +11,14 @@ Addressable Recall Compaction（ARC）とcompactionを、バックエンドに
 
 ## 状態
 
-準備中の骨格です。核のロジックはC++17・標準ライブラリのみで
-実装し、テストで検証しています。
+常駐するHTTPサーバーです。核のロジックはC++17・標準ライブラリ
+のみで実装し、テストで検証しています。
 
+- OpenAI互換入口（`/v1/chat/completions`、stream対応、
+  `/v1/models`、`/health`、`/arc/*`）
+- バックエンドプロセスの起動・停止・健康確認
+  （WindowsはJob Object、Linuxはプロセスグループで
+  プロセスツリーごと止めます）
 - 切り替え調停（呼ばれた方を優先、生成中は止めない）
 - メモリ予算による入場制限（足りなければOOMさせず理由付き503）
 - Addressable Recall Compaction（ARC）の保存・引用・検索・呼び戻し
@@ -24,15 +29,14 @@ Addressable Recall Compaction（ARC）とcompactionを、バックエンドに
   実エンジンは `MODEL_ROUTER_OPENVINO=ON` のときだけ）
 - 設定ファイルの読み込み
 
-ルーター本体のHTTPサーバー、バックエンドプロセスの起動・停止、
-SQLite保存は差し替え口（インターフェース）だけを用意した段階
-です。OpenVINOバックエンドだけは、単一モデル専用の
-OpenAI互換プロセスとして先に用意しています
-（[docs/OPENVINO.md](docs/OPENVINO.md)）。
+SQLite保存はまだ差し替え口（インターフェース）だけです。
+ARCは現在メモリ保存で、ルーターを再起動すると消えます。
+OpenVINOバックエンドは単一モデル専用のOpenAI互換プロセス
+として用意しています（[docs/OPENVINO.md](docs/OPENVINO.md)）。
 
 仕様案は [docs/SPEC.md](docs/SPEC.md)、コーディングスタイルは
 [docs/CODING-STYLE.md](docs/CODING-STYLE.md)、設定例は
-[config/router.example.ini](config/router.example.ini)（汎用）、
+[config/model-router.example.ini](config/model-router.example.ini)（汎用）、
 [config/jetson.example.ini](config/jetson.example.ini)（Jetson用）、
 [config/intel-b580.example.ini](config/intel-b580.example.ini)
 （Intel B580用、Maya設定入り）を見てください。
@@ -89,8 +93,9 @@ Mayaでもllama.cppでも、ルーター層で共通に通します。
   （既定40,960トークン）へ圧縮する
 - 監査ログには本文・クエリ・秘密を残さない
 
-保存先はSQLite（1ファイル）を想定しています。骨格では保存層を
-インターフェースにし、まずメモリ実装で核を検証しています。
+保存先はSQLite（1ファイル）を想定しています。現在は保存層を
+インターフェースにし、メモリ実装で動いています
+（再起動で消えます）。
 
 SQLiteソースは `third_party/sqlite3/` に置きます。公式配布の
 amalgamation（`sqlite3.c` と `sqlite3.h`）が両方あれば、CMakeが
@@ -137,6 +142,43 @@ FTS5 trigramは、SQLiteの全文検索で本文を3文字ずつ重ねて
 拒否します。無効のまま使う場合は、LAN内・個人利用の範囲に
 留めてください。
 
+## 実行
+
+設定例を写して `model-router.ini` として使います。
+Windowsで `C:\ai` に置く場合の配置は次の形です。
+
+```
+C:\ai\model-router.exe
+C:\ai\openvino-backend.exe
+C:\ai\model-router.ini
+C:\ai\models\gemma-4-e4b-int4-ov\   （モデルファイル一式）
+C:\ai\models\gemma-4-12b-int4-ov\   （モデルファイル一式）
+C:\ai\logs\                        （バックエンドのログ）
+```
+
+`C:\ai` で次を実行すると常駐します（Ctrl+Cで、ルーターが
+起動したバックエンドも一緒に止まります）。
+
+```
+C:\ai\model-router.exe C:\ai\model-router.ini
+```
+
+クライアント（VS Code等）は入口
+`http://127.0.0.1:8090/v1/chat/completions` へつなぎ、
+モデル名で切り替えます。設定だけ確認する場合は
+`model-router.exe model-router.ini --check` です。
+
+Gemma 4 E4Bと12Bのような排他モデルは、同じポート
+（設定例ではどちらも8084番）のままで変更は要りません。
+`coexist` を書かないことが排他の指定です。切り替え時は
+載っている方を止め、ポートが解放されたことを確認してから
+次を起動します。生成中は止めず、競合したリクエストは
+理由付き503（pending）になり、生成終了後に自動で
+切り替えます。条件は、`[model:...]` の名前、commandの
+`--model-id`、`port` とcommandの `--port` をそろえることです。
+同じポートで別のモデルが既に動いている場合は、黙って
+転送せず明示エラーにします。
+
 ## 設定
 
 INI風の単純な形式で、外部ライブラリは不要です。モデルごとに
@@ -144,8 +186,10 @@ id、backend（maya / llama / openvino / external）、command、port、
 model_dirとov_device（openvino用）、
 health_path、ctx、arc_budget、arc_threshold、peak_vram_gb、
 peak_ram_gb、vision、warmup_tokens、coexist（同居可モデル）を
-書きます。認証は `[auth]` に `enabled`（標準 `false`）と
-`api_key_env` を書きます。例は [config/router.example.ini](config/router.example.ini)、
+書きます。入口は `[router]` に host、port（既定8090）、
+startup_timeout_sec、stop_timeout_sec、log_dirを書きます。
+認証は `[auth]` に `enabled`（標準 `false`）と
+`api_key_env` を書きます。例は [config/model-router.example.ini](config/model-router.example.ini)、
 [config/jetson.example.ini](config/jetson.example.ini)、
 [config/intel-b580.example.ini](config/intel-b580.example.ini)
 です。ピーク値は実測で較正してください。
@@ -156,7 +200,8 @@ Intel B580用は、Mayaを `START-MAYA.bat --backend intel
 --host 127.0.0.1 --port 8080` で起動し、初回セットアップで
 `--context 65536 --no-vision` を保存する形を記載しています。
 Mayaの健康確認パスと停止方法は未確認のため、設定例に明記しています。
-OpenVINO用は `gemma4-e4b-ov`（8084番）も入っています。
+OpenVINO用は `gemma-4-e4b-ov` と `gemma-4-12b-ov` が
+同じ8084番で排他に入っています（ポート変更は不要です）。
 
 ## ビルド
 
@@ -236,11 +281,11 @@ CMakeプリセット `linux-gcc`、`linux-gcc-debug`、`linux-clang` もあり�
 ### 動作確認
 
 ```
-./build/model-router config/router.example.ini
+./build/model-router config/model-router.example.ini --check
 ```
 
-設定例のルーティング表が表示されれば起動確認は終わりです
-（HTTPサーバーとバックエンド起動は骨格の範囲外です）。
+設定例のルーティング表が表示されれば設定確認は終わりです。
+`--check` を付けなければ常駐し、入口で待ち受けます。
 
 ## 未決事項
 
@@ -248,10 +293,6 @@ CMakeプリセット `linux-gcc`、`linux-gcc-debug`、`linux-clang` もあり�
   起動コマンド自体は設定例に記載済みです）
 - 状態画面（どれが動いているか見られる表示）を付けるか
 
-解決済み: 生成中の競合（503＋pending）、認証（任意・標準無効）、
-同居（既定は1つだけ、設定で明示した組み合わせのみ）、
-SQLite（`third_party/sqlite3/` にソースがあればビルド）、
-リポジトリ名（model-router）、ライセンス（MIT）。
 
 ## 制限事項
 
@@ -264,6 +305,7 @@ SQLite（`third_party/sqlite3/` にソースがあればビルド）、
 - Mayaの健康確認パスと停止方法（実機確認が要ります）
 - OpenVINO GenAI実エンジンのB580実機ビルドと実行、
   Gemma 4変換済みモデルの対応と実測
+- ARCのSQLite保存（現在はメモリ保存で、再起動で消えます）
 
 個人利用・LAN内の範囲で使う前提です。その範囲を超える場合は、
 認証の有効化だけでなく、公開方法そのものを別途検証してください。

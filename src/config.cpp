@@ -56,6 +56,7 @@ Config ConfigParser::parseInternal(const std::string& text) const
     ModelSpec* cur = nullptr;
     bool in_device = false;
     bool in_auth = false;
+    bool in_router = false;
     std::istringstream in(text);
     std::string line;
     while (std::getline(in, line))
@@ -70,6 +71,7 @@ Config ConfigParser::parseInternal(const std::string& text) const
             std::string sec = line.substr(1, line.size() - 2);
             in_device = sec == "device";
             in_auth = sec == "auth";
+            in_router = sec == "router";
             cur = nullptr;
             if (sec.rfind("model:", 0) == 0)
             {
@@ -87,6 +89,35 @@ Config ConfigParser::parseInternal(const std::string& text) const
         }
         std::string k = trim(line.substr(0, eq));
         std::string v = trim(line.substr(eq + 1));
+
+        if (in_router)
+        {
+            if (k == "host")
+            {
+                cfg.router.host = v;
+            }
+            else if (k == "port")
+            {
+                cfg.router.port = std::stoi(v);
+            }
+            else if (k == "startup_timeout_sec")
+            {
+                cfg.router.startup_timeout_sec = std::stoi(v);
+            }
+            else if (k == "stop_timeout_sec")
+            {
+                cfg.router.stop_timeout_sec = std::stoi(v);
+            }
+            else if (k == "log_dir")
+            {
+                cfg.router.log_dir = v;
+            }
+            else
+            {
+                throw std::runtime_error("unknown router key: " + k);
+            }
+            continue;
+        }
 
         if (in_auth)
         {
@@ -241,8 +272,10 @@ bool authorize(const Config& cfg, const std::string& presented_key,
                         : expected_key.size();
     for (std::size_t i = 0; i < n; ++i)
     {
-        diff |= static_cast<unsigned char>(presented_key[i]) ^
-                static_cast<unsigned char>(expected_key[i]);
+        diff |= static_cast<size_t>(
+                    static_cast<unsigned char>(presented_key[i])) ^
+                static_cast<size_t>(
+                    static_cast<unsigned char>(expected_key[i]));
     }
     return diff == 0;
 }

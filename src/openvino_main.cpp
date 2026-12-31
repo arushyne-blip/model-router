@@ -48,14 +48,24 @@ bool sendAll(SocketHandle socket_handle, const std::string& data)
     size_t sent = 0;
     while (sent < data.size())
     {
+        size_t remaining = data.size() - sent;
+        int want = static_cast<int>(
+            remaining > 65536 ? 65536 : remaining);
+#if defined(_WIN32)
         int chunk = static_cast<int>(
-            send(socket_handle, data.data() + sent,
-                 static_cast<int>(data.size() - sent), 0));
+            send(socket_handle, data.data() + sent, want, 0));
+#else
+        int chunk = static_cast<int>(send(
+            socket_handle, data.data() + sent,
+            static_cast<size_t>(static_cast<unsigned int>(want)),
+            0));
+#endif
         if (chunk <= 0)
         {
             return false;
         }
-        sent += static_cast<size_t>(chunk);
+        sent += static_cast<size_t>(
+            static_cast<unsigned int>(chunk));
     }
     return true;
 }

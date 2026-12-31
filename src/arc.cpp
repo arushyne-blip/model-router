@@ -1,4 +1,5 @@
 #include "router/arc.hpp"
+#include <mutex>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -159,6 +160,7 @@ bool looksSecret(const std::string& body)
 PutResult MemoryArcStore::put(std::string title, std::string body,
                               std::string source_key)
 {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (looksSecret(body))
     {
         return {false, 0, "secret_rejected"};
@@ -191,6 +193,7 @@ PutResult MemoryArcStore::put(std::string title, std::string body,
 
 std::optional<ArcEntry> MemoryArcStore::get(uint64_t id) const
 {
+    std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& e : entries_)
     {
         if (e.id == id)
@@ -208,6 +211,7 @@ std::optional<ArcEntry> MemoryArcStore::get(uint64_t id) const
 std::vector<uint64_t> MemoryArcStore::search(const std::string& query,
                                              size_t limit) const
 {
+    std::lock_guard<std::mutex> lock(mutex_);
     // Scan fallback. SQLite FTS5 trigram replaces this when available;
     // exact substring semantics must not change.
     std::string q = lower(query);
@@ -243,6 +247,7 @@ std::vector<uint64_t> MemoryArcStore::search(const std::string& query,
 
 size_t MemoryArcStore::size() const
 {
+    std::lock_guard<std::mutex> lock(mutex_);
     return entries_.size();
 }
 
